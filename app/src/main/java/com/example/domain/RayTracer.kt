@@ -184,11 +184,14 @@ object RayTracer {
             val candidates = ArrayList<List<Tile>>(remaining.size)
 
             val sortedValues = remaining.values.sortedWith(compareBy({ it.row }, { it.col }))
+            val twinsByGroup = sortedValues
+                .filter { it.linkGroupId != null }
+                .groupBy { it.linkGroupId!! }
             for (tile in sortedValues) {
                 val gid = tile.linkGroupId
                 if (gid != null) {
                     if (visitedGroups.add(gid)) {
-                        candidates.add(sortedValues.filter { it.linkGroupId == gid })
+                        candidates.add(twinsByGroup[gid].orEmpty())
                     }
                 } else {
                     candidates.add(listOf(tile))

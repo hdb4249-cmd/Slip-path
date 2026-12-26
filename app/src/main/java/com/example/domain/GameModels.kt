@@ -1,6 +1,7 @@
 package com.example.domain
 
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 
 @Serializable
 enum class Direction(val dr: Int, val dc: Int) {
@@ -71,7 +72,7 @@ data class LevelData(
     val activeMaskCells: List<CellPos>,
     val portals: List<PortalPair>,
     val initialTiles: List<Tile>,
-    val initialSolutionOrder: List<Int>,
+    @Transient val initialSolutionOrder: List<Int> = emptyList(),
     val displayNumber: Int = levelNumber // For DAILY: day index since launch epoch
 ) {
     val maskSet: Set<CellPos> get() = activeMaskCells.toHashSet()
@@ -118,11 +119,14 @@ data class SavedLevelSession(
     val shufflesLeft: Int,
     val revivedThisLevel: Boolean,
     val movesTaken: Int,
+    val score: Int = 0,
+    val combo: Int = 0,
     val undoStack: List<SavedMoveSnapshot> = emptyList()
 )
 
 @Serializable
 data class PlayerProgress(
+    val schemaVersion: Int = CURRENT_SCHEMA_VERSION,
     val coins: Int = 60,
     val hints: Int = 3,
     val shields: Int = 1,
@@ -146,4 +150,8 @@ data class PlayerProgress(
     val savedDailySession: SavedLevelSession? = null
 ) {
     val totalStars: Int get() = levelStars.values.sum()
+
+    companion object {
+        const val CURRENT_SCHEMA_VERSION = 1
+    }
 }

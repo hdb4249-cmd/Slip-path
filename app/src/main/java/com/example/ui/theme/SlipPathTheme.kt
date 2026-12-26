@@ -174,7 +174,7 @@ object SlipPathPalettes {
         tileInk = Color(0xFFFFFFFF),
         portalA = Color(0xFF6D28D9),
         portalB = Color(0xFF0F766E),
-        iceTint = Color(0xFF3B82F6),
+        iceTint = Color(0xFF1D4ED8),
         danger = Color(0xFFB91C1C),
         warning = Color(0xFFB45309),
         warningText = Color(0xFF92400E),

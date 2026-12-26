@@ -1,6 +1,7 @@
 package com.example.ui
 
 import android.app.Activity
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
@@ -11,12 +12,16 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.ads.AdManager
@@ -43,6 +48,20 @@ fun SlipPathApp(
     val scope = rememberCoroutineScope()
 
     val adUnavailableMsg = stringResource(R.string.ad_unavailable_message)
+    val dailyCopiedMsg = stringResource(R.string.daily_result_copied)
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    DisposableEffect(lifecycleOwner, viewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> viewModel.refreshToday()
+                Lifecycle.Event.ON_STOP -> viewModel.onAppBackgrounded()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     LaunchedEffect(viewModel) {
         viewModel.events.collect { event ->
@@ -167,7 +186,9 @@ fun SlipPathApp(
                             )
                         },
                         onShareCopied = {
-                            scope.launch { snackbarHostState.showSnackbar("Daily result copied!") }
+                            if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.S_V2) {
+                                scope.launch { snackbarHostState.showSnackbar(dailyCopiedMsg) }
+                            }
                         }
                     )
                 }
@@ -192,7 +213,8 @@ fun SlipPathApp(
                         showPrivacyOptionsButton = privacyOptionsRequired,
                         onToggleSound = { viewModel.toggleSound() },
                         onToggleMusic = { viewModel.toggleMusic() },
-                        onMusicVolumeChange = { viewModel.setMusicVolume(it) },
+                        onMusicVolumeChange = { viewModel.previewMusicVolume(it) },
+                        onMusicVolumeCommit = { viewModel.commitMusicVolume(it) },
                         onToggleHaptics = { viewModel.toggleHaptics() },
                         onToggleColorBlindCues = { viewModel.toggleColorBlindCues() },
                         onOpenPrivacyOptions = {

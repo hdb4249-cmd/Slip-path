@@ -1,7 +1,7 @@
 package com.example.ui.screens
 
 import android.content.Intent
-import android.net.Uri
+import androidx.core.net.toUri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -35,6 +36,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.example.BuildConfig
 import com.example.R
 import com.example.ui.theme.LocalSlipPathPalette
@@ -50,6 +52,7 @@ fun SettingsDialog(
     onToggleSound: () -> Unit,
     onToggleMusic: () -> Unit,
     onMusicVolumeChange: (Float) -> Unit,
+    onMusicVolumeCommit: (Float) -> Unit,
     onToggleHaptics: () -> Unit,
     onToggleColorBlindCues: () -> Unit,
     onOpenPrivacyOptions: () -> Unit,
@@ -59,11 +62,18 @@ fun SettingsDialog(
     val context = LocalContext.current
     val privacyPolicyUrl = stringResource(R.string.privacy_policy_url)
 
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
         Surface(
             color = palette.surface,
             shape = RoundedCornerShape(26.dp),
-            border = BorderStroke(1.dp, palette.outline)
+            border = BorderStroke(1.dp, palette.outline),
+            modifier = Modifier
+                .padding(20.dp)
+                .widthIn(max = 420.dp)
+                .fillMaxWidth()
         ) {
             Column(
                 modifier = Modifier
@@ -113,6 +123,7 @@ fun SettingsDialog(
                         Slider(
                             value = musicVolume,
                             onValueChange = onMusicVolumeChange,
+                            onValueChangeFinished = { onMusicVolumeCommit(musicVolume) },
                             valueRange = 0f..1f,
                             modifier = Modifier.testTag("music_volume_slider")
                         )
@@ -147,7 +158,7 @@ fun SettingsDialog(
                     label = stringResource(R.string.settings_privacy_policy),
                     onClick = {
                         runCatching {
-                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(privacyPolicyUrl)))
+                            context.startActivity(Intent(Intent.ACTION_VIEW, privacyPolicyUrl.toUri()))
                         }
                     },
                     modifier = Modifier.testTag("privacy_policy_row")
@@ -160,14 +171,14 @@ fun SettingsDialog(
                         runCatching {
                             val pkg = context.packageName
                             context.startActivity(
-                                Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$pkg"))
+                                Intent(Intent.ACTION_VIEW, "market://details?id=$pkg".toUri())
                             )
                         }.onFailure {
                             runCatching {
                                 context.startActivity(
                                     Intent(
                                         Intent.ACTION_VIEW,
-                                        Uri.parse("https://play.google.com/store/apps/details?id=${context.packageName}")
+                                        "https://play.google.com/store/apps/details?id=${context.packageName}".toUri()
                                     )
                                 )
                             }
@@ -180,14 +191,17 @@ fun SettingsDialog(
                     icon = Icons.Rounded.Share,
                     label = stringResource(R.string.settings_share),
                     onClick = {
-                        val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                            type = "text/plain"
-                            putExtra(
-                                Intent.EXTRA_TEXT,
-                                "Try SlipPath: Arrow Escape — a crisp minimalist offline puzzle game! https://play.google.com/store/apps/details?id=${context.packageName}"
-                            )
+                        val chooserTitle = context.getString(R.string.share_slippath_chooser)
+                        runCatching {
+                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(
+                                    Intent.EXTRA_TEXT,
+                                    "Try SlipPath: Arrow Escape — a crisp minimalist offline puzzle game! https://play.google.com/store/apps/details?id=${context.packageName}"
+                                )
+                            }
+                            context.startActivity(Intent.createChooser(shareIntent, chooserTitle))
                         }
-                        context.startActivity(Intent.createChooser(shareIntent, "Share SlipPath"))
                     },
                     modifier = Modifier.testTag("share_app_row")
                 )

@@ -11,6 +11,7 @@
     <string name="home_daily_fresh">Fresh global seed</string>
     <string name="home_zen_mode">Zen Mode</string>
     <string name="home_themes">Themes</string>
+    <string name="home_emblem_cd">SlipPath emblem</string>
     <string name="settings_title">Settings</string>
     <string name="settings_sound">Sound Effects</string>
     <string name="settings_music">Background Music</string>
@@ -36,4 +37,29 @@
     <string name="action_copy">Copy</string>
     <string name="action_share">Share</string>
     <string name="action_home">Home</string>
+    <string name="gameplay_cleared_title">Cleared!</string>
+    <string name="gameplay_daily_complete_title">Daily Complete!</string>
+    <string name="gameplay_zen_hearts">ZEN • ∞ Hearts</string>
+    <string name="twist_portals">Portals</string>
+    <string name="twist_linked_twins">Linked Twins</string>
+    <string name="twist_ice">Ice</string>
+    <string name="out_of_hearts_title">Out of Hearts</string>
+    <string name="out_of_hearts_body">Revive right where you left off or retry.</string>
+    <string name="out_of_hearts_daily_body">Continue your daily run with +2 Hearts or start fresh.</string>
+    <string name="revive_ad_label">Watch short video • +2 Hearts</string>
+    <string name="skip_level_ad_label">Watch short video • Skip Level</string>
+    <string name="double_coins_ad_label">Watch short video • 2× Coins</string>
+    <string name="retry_level_label">Retry Level</string>
+    <string name="retry_daily_label">Retry Daily Puzzle</string>
+    <string name="restart_title">Restart level?</string>
+    <string name="restart_body">Your current board progress will reset to the beginning.</string>
+    <string name="hint_offer_title">Need a Hint?</string>
+    <string name="hint_offer_body">Watch short video to reveal the next guaranteed-clear arrow.</string>
+    <string name="shield_offer_title">Equip a Shield</string>
+    <string name="shield_offer_body">Watch short video to block your next mistake and restore +1 heart if below max.</string>
+    <string name="daily_result_copied">Daily result copied!</string>
+    <string name="share_slippath_chooser">Share SlipPath</string>
+    <string name="share_result_chooser">Share SlipPath result</string>
+    <string name="toggle_music_cd">Toggle background music</string>
+    <string name="toggle_sound_cd">Toggle sound effects</string>
 </resources>

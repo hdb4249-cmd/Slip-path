@@ -54,9 +54,20 @@ class LevelGeneratorTest {
         assertTrue("Level 20+ includes linked twin arrows", lvl22.initialTiles.any { it.linkGroupId != null })
 
         val lvl38 = LevelGenerator.generate(GameMode.CLASSIC, 38)
+        assertTrue("Level 35+ includes ice-locked tiles", lvl38.initialTiles.any { it.isFrozen })
         assertNotNull(
             "Level 35+ remains mathematically solvable with ice tiles",
             RayTracer.solveForward(lvl38.size, lvl38.initialTiles, lvl38.portals)
+        )
+    }
+
+    @Test
+    fun dailyMonthBoundary_alternatesSizeUsingMonotonicDayCounter() {
+        val dec31 = LevelGenerator.generateDaily(LocalDate.of(2026, 12, 31))
+        val jan01 = LevelGenerator.generateDaily(LocalDate.of(2027, 1, 1))
+        assertTrue(
+            "Adjacent days across month boundary should alternate board size (dec31=${dec31.size}, jan01=${jan01.size})",
+            dec31.size != jan01.size
         )
     }
 
@@ -105,6 +116,38 @@ class LevelGeneratorTest {
     }
 
     @Test
+    fun portalRayTracing_detectsInfiniteLoopCycle() {
+        // Linking LEFT edge of (0,0) to RIGHT edge of (0,3) creates a pure horizontal loop on row 0.
+        val cyclePortal = PortalPair(
+            pairId = 0,
+            a = PortalEndpoint(CellPos(0, 0), Direction.LEFT),
+            b = PortalEndpoint(CellPos(0, 3), Direction.RIGHT)
+        )
+        val portalMap = RayTracer.buildPortalMap(listOf(cyclePortal))
+        val loopingTile = Tile(1, 0, 1, Direction.LEFT)
+        val result = RayTracer.traceRay(
+            size = 4,
+            start = loopingTile.pos,
+            direction = loopingTile.direction,
+            occupied = mapOf(loopingTile.pos to loopingTile),
+            portalMap = portalMap
+        )
+        assertFalse("Infinite portal loop must not be clear", result.isClear)
+        assertTrue("Infinite portal loop must report isCycle = true", result.isCycle || result.blockerPos == loopingTile.pos)
+
+        // When no tile occupies row 0 starting at (0,0) heading LEFT, verify pure cycle flag:
+        val emptyRowResult = RayTracer.traceRay(
+            size = 4,
+            start = CellPos(0, 2),
+            direction = Direction.LEFT,
+            occupied = emptyMap(),
+            portalMap = portalMap
+        )
+        assertFalse("Unobstructed infinite portal loop must not be clear", emptyRowResult.isClear)
+        assertTrue("Unobstructed infinite portal loop must return isCycle = true", emptyRowResult.isCycle)
+    }
+
+    @Test
     fun meltAdjacentIce_onlyMeltsOrthogonalNeighbors() {
         val frozenOrth = Tile(1, 1, 2, Direction.UP, iceLayers = 1)
         val frozenDiag = Tile(2, 2, 2, Direction.DOWN, iceLayers = 1)
@@ -119,16 +162,29 @@ class LevelGeneratorTest {
 
     @Test
     fun reshuffleRemaining_preservesSolvability() {
-        val level = LevelGenerator.generate(GameMode.CLASSIC, 18)
-        val reshuffled = LevelGenerator.reshuffleRemaining(
-            size = level.size,
-            remainingTiles = level.initialTiles,
-            portals = level.portals,
+        val level18 = LevelGenerator.generate(GameMode.CLASSIC, 18)
+        val reshuffled18 = LevelGenerator.reshuffleRemaining(
+            size = level18.size,
+            remainingTiles = level18.initialTiles,
+            portals = level18.portals,
             saltSeed = 42L
         )
-        if (reshuffled != null) {
-            assertEquals(level.initialTiles.size, reshuffled.size)
-            assertNotNull(RayTracer.solveForward(level.size, reshuffled, level.portals))
-        }
+        assertNotNull("Level 18 reshuffle should produce a solvable board", reshuffled18)
+        assertEquals(level18.initialTiles.size, reshuffled18!!.size)
+        assertNotNull(RayTracer.solveForward(level18.size, reshuffled18, level18.portals))
+
+        val level38 = LevelGenerator.generate(GameMode.CLASSIC, 38)
+        assertTrue(level38.portals.isNotEmpty())
+        assertTrue(level38.initialTiles.any { it.linkGroupId != null })
+        assertTrue(level38.initialTiles.any { it.isFrozen })
+        val reshuffled38 = LevelGenerator.reshuffleRemaining(
+            size = level38.size,
+            remainingTiles = level38.initialTiles,
+            portals = level38.portals,
+            saltSeed = 1337L
+        )
+        assertNotNull("Level 38 (portals + twins + ice) reshuffle should produce a solvable board", reshuffled38)
+        assertEquals(level38.initialTiles.size, reshuffled38!!.size)
+        assertNotNull(RayTracer.solveForward(level38.size, reshuffled38, level38.portals))
     }
 }

@@ -21,46 +21,136 @@ import java.time.LocalDate
 
 private val Context.slipPathDataStore: DataStore<Preferences> by preferencesDataStore(name = "slippath_prefs")
 
-class GamePreferencesRepository(private val context: Context) {
+class GamePreferencesRepository(
+    context: Context,
+    private val dataStore: DataStore<Preferences> = context.slipPathDataStore
+) {
 
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
     }
 
-    private val progressKey = stringPreferencesKey("player_progress_json")
+    internal val progressKey = stringPreferencesKey("player_progress_json")
+    internal val classicSessionKey = stringPreferencesKey("saved_classic_session_json")
+    internal val dailySessionKey = stringPreferencesKey("saved_daily_session_json")
+    internal val corruptBackupKey = stringPreferencesKey("corrupt_backup_json")
 
-    val progressFlow: Flow<PlayerProgress> = context.slipPathDataStore.data
+    val progressFlow: Flow<PlayerProgress> = dataStore.data
         .catch { ex ->
             if (ex is IOException) emit(emptyPreferences())
             else throw ex
         }
         .map { prefs ->
-            val raw = prefs[progressKey]
-            if (raw.isNullOrBlank()) {
-                PlayerProgress()
-            } else {
-                runCatching { json.decodeFromString<PlayerProgress>(raw) }
-                    .getOrDefault(PlayerProgress())
-            }
+            decodeCombinedProgress(prefs)
         }
 
+    private fun decodeCombinedProgress(prefs: Preferences): PlayerProgress {
+        val raw = prefs[progressKey]
+        val base = if (raw.isNullOrBlank()) {
+            PlayerProgress()
+        } else {
+            runCatching { migrateProgress(json.decodeFromString<PlayerProgress>(raw)) }
+                .getOrDefault(PlayerProgress())
+        }
+
+        val splitClassic = prefs[classicSessionKey]?.let { rawSession ->
+            runCatching { json.decodeFromString<SavedLevelSession>(rawSession) }.getOrNull()
+        }
+        val splitDaily = prefs[dailySessionKey]?.let { rawSession ->
+            runCatching { json.decodeFromString<SavedLevelSession>(rawSession) }.getOrNull()
+        }
+
+        return base.copy(
+            savedClassicSession = splitClassic ?: base.savedClassicSession,
+            savedDailySession = splitDaily ?: base.savedDailySession
+        )
+    }
+
+    private fun migrateProgress(progress: PlayerProgress): PlayerProgress {
+        return if (progress.schemaVersion < PlayerProgress.CURRENT_SCHEMA_VERSION) {
+            progress.copy(schemaVersion = PlayerProgress.CURRENT_SCHEMA_VERSION)
+        } else {
+            progress
+        }
+    }
+
+    private fun sessionKeyFor(mode: GameMode): Preferences.Key<String>? = when (mode) {
+        GameMode.CLASSIC -> classicSessionKey
+        GameMode.DAILY -> dailySessionKey
+        GameMode.ZEN -> null
+    }
+
     suspend fun update(transform: (PlayerProgress) -> PlayerProgress) {
-        context.slipPathDataStore.edit { prefs ->
-            val current = prefs[progressKey]?.let { raw ->
-                runCatching { json.decodeFromString<PlayerProgress>(raw) }.getOrNull()
-            } ?: PlayerProgress()
-            val updated = transform(current)
-            prefs[progressKey] = json.encodeToString(updated)
+        dataStore.edit { prefs ->
+            val raw = prefs[progressKey]
+            val parsed = if (raw.isNullOrBlank()) {
+                PlayerProgress()
+            } else {
+                val decoded = runCatching { json.decodeFromString<PlayerProgress>(raw) }
+                if (decoded.isFailure) {
+                    // Preserve unparseable raw JSON before recovering so player data is never silently lost.
+                    prefs[corruptBackupKey] = raw
+                    PlayerProgress()
+                } else {
+                    migrateProgress(decoded.getOrThrow())
+                }
+            }
+
+            // One-time migration of any legacy embedded sessions into split keys.
+            if (parsed.savedClassicSession != null && prefs[classicSessionKey] == null) {
+                prefs[classicSessionKey] = json.encodeToString(parsed.savedClassicSession)
+            }
+            if (parsed.savedDailySession != null && prefs[dailySessionKey] == null) {
+                prefs[dailySessionKey] = json.encodeToString(parsed.savedDailySession)
+            }
+
+            val updated = transform(
+                parsed.copy(
+                    savedClassicSession = null,
+                    savedDailySession = null
+                )
+            )
+            // Keep split session keys authoritative; avoid writing large undo stacks into progressKey.
+            val sanitized = updated.copy(
+                schemaVersion = PlayerProgress.CURRENT_SCHEMA_VERSION,
+                savedClassicSession = null,
+                savedDailySession = null
+            )
+            prefs[progressKey] = json.encodeToString(sanitized)
         }
     }
 
     suspend fun saveSession(session: SavedLevelSession) {
-        update { progress ->
-            when (session.mode) {
-                GameMode.CLASSIC -> progress.copy(savedClassicSession = session)
-                GameMode.DAILY -> progress.copy(savedDailySession = session)
-                GameMode.ZEN -> progress
+        val key = sessionKeyFor(session.mode) ?: return
+        dataStore.edit { prefs ->
+            prefs[key] = json.encodeToString(session)
+        }
+    }
+
+    suspend fun clearSession(mode: GameMode) {
+        val key = sessionKeyFor(mode) ?: return
+        dataStore.edit { prefs ->
+            prefs.remove(key)
+            // Also clear any legacy embedded session in progressKey if present.
+            val raw = prefs[progressKey]
+            if (!raw.isNullOrBlank()) {
+                val decoded = runCatching { json.decodeFromString<PlayerProgress>(raw) }.getOrNull()
+                if (decoded != null) {
+                    val hasLegacy = when (mode) {
+                        GameMode.CLASSIC -> decoded.savedClassicSession != null
+                        GameMode.DAILY -> decoded.savedDailySession != null
+                        GameMode.ZEN -> false
+                    }
+                    if (hasLegacy) {
+                        val cleaned = when (mode) {
+                            GameMode.CLASSIC -> decoded.copy(savedClassicSession = null)
+                            GameMode.DAILY -> decoded.copy(savedDailySession = null)
+                            GameMode.ZEN -> decoded
+                        }
+                        prefs[progressKey] = json.encodeToString(cleaned)
+                    }
+                }
             }
         }
     }
@@ -73,28 +163,45 @@ class GamePreferencesRepository(private val context: Context) {
     ) {
         val todayIso = today.toString()
         val yesterdayIso = today.minusDays(1).toString()
-        update { progress ->
-            val alreadyDone = progress.lastDailyCompletedIso == todayIso
+        dataStore.edit { prefs ->
+            val raw = prefs[progressKey]
+            val parsed = if (raw.isNullOrBlank()) {
+                PlayerProgress()
+            } else {
+                val decoded = runCatching { json.decodeFromString<PlayerProgress>(raw) }
+                if (decoded.isFailure) {
+                    prefs[corruptBackupKey] = raw
+                    PlayerProgress()
+                } else {
+                    migrateProgress(decoded.getOrThrow())
+                }
+            }
+
+            val alreadyDone = parsed.lastDailyCompletedIso == todayIso
             val nextStreak = when {
-                alreadyDone -> progress.dailyStreak.coerceAtLeast(1)
-                progress.lastDailyCompletedIso == yesterdayIso -> progress.dailyStreak + 1
+                alreadyDone -> parsed.dailyStreak.coerceAtLeast(1)
+                parsed.lastDailyCompletedIso == yesterdayIso -> parsed.dailyStreak + 1
                 else -> 1
             }
-            val bestTime = progress.dailyBestTimeSeconds?.let { minOf(it, elapsedSeconds) } ?: elapsedSeconds
-            progress.copy(
-                coins = progress.coins + coinsEarned,
+            val bestTime = parsed.dailyBestTimeSeconds?.let { minOf(it, elapsedSeconds) } ?: elapsedSeconds
+            val updated = parsed.copy(
+                schemaVersion = PlayerProgress.CURRENT_SCHEMA_VERSION,
+                coins = parsed.coins + coinsEarned,
                 dailyStreak = nextStreak,
                 lastDailyCompletedIso = todayIso,
                 dailyBestTimeSeconds = bestTime,
                 dailyLastShareText = shareCard,
                 savedDailySession = null
             )
+            prefs[progressKey] = json.encodeToString(updated)
+            prefs.remove(dailySessionKey)
         }
     }
 
     suspend fun unlockAndSelectTheme(themeId: String, cost: Int): Boolean {
         var success = false
         update { progress ->
+            success = false
             if (themeId in progress.unlockedThemeIds) {
                 success = true
                 progress.copy(selectedThemeId = themeId)

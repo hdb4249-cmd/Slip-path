@@ -82,4 +82,33 @@ class AdCooldownPolicyTest {
         policy.onAppBackgrounded(nowMs = 715_000L)
         assertFalse(policy.canShowAppOpen(nowMs = 750_000L, isFullScreenAdCurrentlyShowing = false))
     }
+
+    @Test
+    fun cooldowns_enforceExactBoundaryTicksAndFullScreenFlag() {
+        val policy = AdCooldownPolicy(
+            minLevelsBetweenInterstitials = 2,
+            interstitialCooldownMs = 90_000L,
+            appOpenMinBackgroundMs = 30_000L,
+            appOpenCooldownMs = 600_000L,
+            appOpenPostFullScreenBufferMs = 60_000L
+        )
+
+        // Exact interstitial cooldown boundary: 89_999ms blocked, 90_000ms allowed
+        policy.onInterstitialShown(nowMs = 100_000L)
+        policy.onLevelCompleted()
+        policy.onLevelCompleted()
+        assertFalse(policy.canShowInterstitial(completedLevelNumber = 5, nowMs = 189_999L))
+        assertTrue(policy.canShowInterstitial(completedLevelNumber = 5, nowMs = 190_000L))
+
+        // First start consumes initial guard
+        assertFalse(policy.canShowAppOpen(nowMs = 195_000L, isFullScreenAdCurrentlyShowing = false))
+
+        // Exact app-open background boundary: 29_999ms blocked, 30_000ms allowed
+        policy.onAppBackgrounded(nowMs = 200_000L)
+        assertFalse(policy.canShowAppOpen(nowMs = 229_999L, isFullScreenAdCurrentlyShowing = false))
+        assertTrue(policy.canShowAppOpen(nowMs = 230_000L, isFullScreenAdCurrentlyShowing = false))
+
+        // Suppress while another full-screen ad is showing
+        assertFalse(policy.canShowAppOpen(nowMs = 230_000L, isFullScreenAdCurrentlyShowing = true))
+    }
 }

@@ -72,7 +72,7 @@ class MusicSynthTest {
             assertTrue("Audio should not clip for ${spec.themeId}: maxAmp=$maxAmp", maxAmp <= 32767)
             assertTrue(
                 "Loop boundary should not hard-click for ${spec.themeId}: jump=${abs(firstSample - lastSample)}",
-                abs(firstSample - lastSample) < 12000
+                abs(firstSample - lastSample) < 1500
             )
         }
     }

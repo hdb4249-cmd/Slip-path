@@ -48,6 +48,7 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -75,6 +76,9 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -132,14 +136,14 @@ fun HomeScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     HudIconBadgeButton(
                         icon = if (state.progress.musicEnabled) Icons.Rounded.MusicNote else Icons.Rounded.MusicOff,
-                        contentDescription = "Toggle background music",
+                        contentDescription = stringResource(R.string.toggle_music_cd),
                         tint = if (state.progress.musicEnabled) palette.primary else palette.onMuted,
                         onClick = onToggleMusic,
                         modifier = Modifier.testTag("home_music_toggle")
                     )
                     HudIconBadgeButton(
                         icon = if (state.progress.soundEnabled) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
-                        contentDescription = "Toggle sound effects",
+                        contentDescription = stringResource(R.string.toggle_sound_cd),
                         onClick = onToggleSound,
                         modifier = Modifier.testTag("home_sound_toggle")
                     )
@@ -236,9 +240,10 @@ fun HomeScreen(
 
                 Spacer(Modifier.height(30.dp))
 
-                // Primary PLAY / RESUME CTA with subtle grounded depth
+                // Primary PLAY / RESUME CTA gated by hydration to prevent cold-start Level 1 flash
                 Button(
                     onClick = onPlayClassic,
+                    enabled = state.isHydrated,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(64.dp)
@@ -250,17 +255,25 @@ fun HomeScreen(
                         contentColor = palette.onPrimary
                     )
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.PlayArrow,
-                        contentDescription = null,
-                        modifier = Modifier.size(28.dp)
-                    )
-                    Spacer(Modifier.size(8.dp))
-                    val ctaPrefix = if (hasResume) stringResource(R.string.home_resume) else stringResource(R.string.home_play)
-                    Text(
-                        text = "$ctaPrefix  •  LEVEL ${state.progress.currentClassicLevel}",
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold)
-                    )
+                    if (!state.isHydrated) {
+                        CircularProgressIndicator(
+                            color = palette.onPrimary,
+                            strokeWidth = 2.5.dp,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.PlayArrow,
+                            contentDescription = null,
+                            modifier = Modifier.size(28.dp)
+                        )
+                        Spacer(Modifier.size(8.dp))
+                        val ctaPrefix = if (hasResume) stringResource(R.string.home_resume) else stringResource(R.string.home_play)
+                        Text(
+                            text = "$ctaPrefix  •  LEVEL ${state.progress.currentClassicLevel}",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold)
+                        )
+                    }
                 }
 
                 Spacer(Modifier.height(16.dp))
@@ -456,10 +469,15 @@ private fun FloatingArrowMotif(
 
     val path = remember { Path() }
     val interactionSource = remember { MutableInteractionSource() }
+    val emblemCd = stringResource(R.string.home_emblem_cd)
 
     Canvas(
         modifier = modifier
             .scale(bounceScale)
+            .semantics {
+                contentDescription = emblemCd
+                role = Role.Button
+            }
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,

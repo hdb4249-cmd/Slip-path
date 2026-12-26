@@ -18,6 +18,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
@@ -38,6 +39,7 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
@@ -141,8 +143,10 @@ fun SlipPathBoardCanvas(
 ) {
     val palette = LocalSlipPathPalette.current
     val textMeasurer = rememberTextMeasurer()
+    val currentTiles by rememberUpdatedState(tiles)
+    val currentOnTileTapped by rememberUpdatedState(onTileTapped)
 
-    var holdPreview by remember(size, tiles, portals) { mutableStateOf<HoldPreviewState?>(null) }
+    var holdPreview by remember(size, portals) { mutableStateOf<HoldPreviewState?>(null) }
 
     val hasActiveAnims = flyingAnims.isNotEmpty() ||
         nudgeAnims.isNotEmpty() ||
@@ -193,6 +197,7 @@ fun SlipPathBoardCanvas(
         )
     }
 
+    val popupLayoutCache = remember { HashMap<Int, TextLayoutResult>() }
     val portalMap = remember(portals) { RayTracer.buildPortalMap(portals) }
 
     Canvas(
@@ -202,9 +207,10 @@ fun SlipPathBoardCanvas(
             .semantics {
                 contentDescription = "Puzzle board, ${size} by ${size}, ${tiles.size} arrows remaining"
             }
-            .pointerInput(size, tiles, portalMap) {
+            .pointerInput(size, portalMap) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
+                    val tilesSnapshot = currentTiles
                     val minSide = minOf(this.size.width, this.size.height).toFloat()
                     val outerPad = minSide * 0.06f
                     val gridSide = minSide - outerPad * 2f
@@ -215,13 +221,13 @@ fun SlipPathBoardCanvas(
                     val col = ((down.position.x - originX) / cellPx).toInt()
                     val row = ((down.position.y - originY) / cellPx).toInt()
                     val tapped = if (row in 0 until size && col in 0 until size) {
-                        tiles.firstOrNull { it.row == row && it.col == col }
+                        tilesSnapshot.firstOrNull { it.row == row && it.col == col }
                     } else null
 
                     if (tapped == null) return@awaitEachGesture
 
-                    val group = RayTracer.getTileGroup(tapped, tiles)
-                    val eval = RayTracer.evaluateGroup(size, group, tiles, portalMap)
+                    val group = RayTracer.getTileGroup(tapped, tilesSnapshot)
+                    val eval = RayTracer.evaluateGroup(size, group, tilesSnapshot, portalMap)
                     val isFrozen = group.any { it.isFrozen }
                     val tileCenterX = originX + (tapped.col + 0.5f) * cellPx
                     val tileCenterY = originY + (tapped.row + 0.5f) * cellPx
@@ -252,7 +258,10 @@ fun SlipPathBoardCanvas(
 
                     holdPreview = null
                     if (!cancelled) {
-                        onTileTapped(tapped)
+                        val liveTile = currentTiles.firstOrNull { it.id == tapped.id }
+                        if (liveTile != null) {
+                            currentOnTileTapped(liveTile)
+                        }
                     }
                 }
             }
@@ -272,25 +281,17 @@ fun SlipPathBoardCanvas(
             val left = originX + cell.col * cellPx + cellGap
             val top = originY + cell.row * cellPx + cellGap
 
-            // Ambient soft glow under socket edges on dark palettes
             drawRoundRect(
                 color = palette.surface.copy(alpha = if (palette.isDark) 0.92f else 0.96f),
                 topLeft = Offset(left, top),
                 size = Size(cellInner, cellInner),
                 cornerRadius = cellCorner
             )
-            // Subtle inner recessed top shadow band
+            // Lightweight recessed inner top shadow band (zero Brush allocation per cell)
             drawRoundRect(
-                brush = Brush.verticalGradient(
-                    colors = listOf(
-                        Color.Black.copy(alpha = if (palette.isDark) 0.24f else 0.08f),
-                        Color.Transparent
-                    ),
-                    startY = top,
-                    endY = top + cellInner * 0.45f
-                ),
-                topLeft = Offset(left, top),
-                size = Size(cellInner, cellInner),
+                color = Color.Black.copy(alpha = if (palette.isDark) 0.16f else 0.05f),
+                topLeft = Offset(left + 1f, top + 1f),
+                size = Size((cellInner - 2f).coerceAtLeast(1f), cellInner * 0.24f),
                 cornerRadius = cellCorner
             )
             drawRoundRect(
@@ -544,7 +545,16 @@ fun SlipPathBoardCanvas(
             }
         }
 
-        // 10. Crisp floating score & combo popups
+        // 10. Crisp floating score & combo popups (cached TextLayoutResult per popup ID)
+        if (popupLayoutCache.size > popups.size + 4) {
+            val activeIds = HashSet<Int>(popups.size)
+            for (p in popups) activeIds.add(p.id)
+            popupLayoutCache.keys.retainAll(activeIds)
+        } else if (popups.isEmpty() && popupLayoutCache.isNotEmpty()) {
+            popupLayoutCache.clear()
+        }
+
+        val shadowBaseAlpha = if (palette.isDark) 0.72f else 0.28f
         for (popup in popups) {
             val t = ((now - popup.startNanos).toFloat() / popup.durationNanos).coerceIn(0f, 1f)
             if (t >= 1f) continue
@@ -562,22 +572,26 @@ fun SlipPathBoardCanvas(
 
             val ox = originX + (popup.originCol + 0.5f) * cellPx
             val oy = originY + (popup.originRow + 0.5f) * cellPx - cellPx * (0.20f + easeOut * 1.15f)
-            val style = (if (popup.isCombo) comboPopupStyle else popupStyle).copy(
-                color = popup.color.copy(alpha = alpha)
-            )
-            val shadowStyle = style.copy(
-                color = Color.Black.copy(alpha = (if (palette.isDark) 0.72f else 0.28f) * alpha)
-            )
-            val measured = textMeasurer.measure(text = popup.text, style = style)
-            val shadowMeasured = textMeasurer.measure(text = popup.text, style = shadowStyle)
-            val tx = ox - measured.size.width / 2f
-            val ty = oy - measured.size.height / 2f
+            val cached = popupLayoutCache.getOrPut(popup.id) {
+                val baseStyle = if (popup.isCombo) comboPopupStyle else popupStyle
+                textMeasurer.measure(text = popup.text, style = baseStyle)
+            }
+            val tx = ox - cached.size.width / 2f
+            val ty = oy - cached.size.height / 2f
 
             withTransform({
                 scale(popScale, popScale, pivot = Offset(ox, oy))
             }) {
-                drawText(textLayoutResult = shadowMeasured, topLeft = Offset(tx, ty + 2f))
-                drawText(textLayoutResult = measured, topLeft = Offset(tx, ty))
+                drawText(
+                    textLayoutResult = cached,
+                    color = Color.Black.copy(alpha = shadowBaseAlpha * alpha),
+                    topLeft = Offset(tx, ty + 2f)
+                )
+                drawText(
+                    textLayoutResult = cached,
+                    color = popup.color.copy(alpha = alpha),
+                    topLeft = Offset(tx, ty)
+                )
             }
         }
     }
@@ -700,31 +714,33 @@ private fun DrawScope.drawArrowTile3D(
         cornerRadius = radius
     )
 
-    // 3. Top face with vertical lighting gradient sheen
+    // 3. Top keycap face (solid layered planes avoid per-tile Brush allocation on 8x8 boards)
     drawRoundRect(
-        brush = Brush.verticalGradient(
-            colors = listOf(topColor.copy(alpha = alpha), bottomFaceColor.copy(alpha = alpha)),
-            startY = topLeft.y,
-            endY = topLeft.y + tileSize
-        ),
+        color = tileColor.copy(alpha = alpha),
         topLeft = topLeft,
         size = Size(tileSize, tileSize),
         cornerRadius = radius
     )
 
-    // 4. Subtle diagonal specular glass sheen across upper-left corner
+    // 4. Subtle upper bevel lighting sheen band
     drawRoundRect(
-        brush = Brush.linearGradient(
-            colors = listOf(
-                Color.White.copy(alpha = 0.28f * alpha),
-                Color.Transparent
-            ),
-            start = topLeft,
-            end = Offset(topLeft.x + tileSize * 0.65f, topLeft.y + tileSize * 0.65f)
-        ),
-        topLeft = Offset(topLeft.x + tileSize * 0.05f, topLeft.y + tileSize * 0.05f),
-        size = Size(tileSize * 0.90f, tileSize * 0.44f),
+        color = topColor.copy(alpha = 0.52f * alpha),
+        topLeft = Offset(topLeft.x + tileSize * 0.04f, topLeft.y + tileSize * 0.04f),
+        size = Size(tileSize * 0.92f, tileSize * 0.44f),
         cornerRadius = CornerRadius(tileSize * 0.20f, tileSize * 0.20f)
+    )
+    drawRoundRect(
+        color = bottomFaceColor.copy(alpha = 0.24f * alpha),
+        topLeft = Offset(topLeft.x + tileSize * 0.04f, topLeft.y + tileSize * 0.58f),
+        size = Size(tileSize * 0.92f, tileSize * 0.36f),
+        cornerRadius = CornerRadius(tileSize * 0.16f, tileSize * 0.16f)
+    )
+    // Specular pill glint
+    drawRoundRect(
+        color = Color.White.copy(alpha = 0.22f * alpha),
+        topLeft = Offset(topLeft.x + tileSize * 0.12f, topLeft.y + tileSize * 0.08f),
+        size = Size(tileSize * 0.52f, tileSize * 0.13f),
+        cornerRadius = CornerRadius(tileSize * 0.08f, tileSize * 0.08f)
     )
 
     // 5. Crisp top-edge highlight rim
@@ -838,17 +854,16 @@ private fun DrawScope.drawArrowTile3D(
     // Ice-locked crystalline shell overlay
     if (tile.isFrozen) {
         drawRoundRect(
-            brush = Brush.linearGradient(
-                colors = listOf(
-                    Color.White.copy(alpha = 0.52f * alpha),
-                    palette.iceTint.copy(alpha = 0.36f * alpha)
-                ),
-                start = topLeft,
-                end = Offset(topLeft.x + tileSize, topLeft.y + tileSize)
-            ),
+            color = palette.iceTint.copy(alpha = 0.34f * alpha),
             topLeft = topLeft,
             size = Size(tileSize, tileSize),
             cornerRadius = radius
+        )
+        drawRoundRect(
+            color = Color.White.copy(alpha = 0.28f * alpha),
+            topLeft = Offset(topLeft.x + tileSize * 0.05f, topLeft.y + tileSize * 0.05f),
+            size = Size(tileSize * 0.90f, tileSize * 0.42f),
+            cornerRadius = CornerRadius(tileSize * 0.18f, tileSize * 0.18f)
         )
         drawRoundRect(
             color = Color.White.copy(alpha = 0.88f * alpha),

@@ -115,7 +115,8 @@ object LevelGenerator {
     }
 
     fun generate(mode: GameMode, levelNumber: Int, displayNumber: Int = levelNumber): LevelData {
-        val spec = specForLevel(mode, levelNumber)
+        val specIndex = if (mode == GameMode.DAILY) displayNumber else levelNumber
+        val spec = specForLevel(mode, specIndex)
         val maskCells = buildMask(spec.size, spec.mask)
         val modeSalt = when (mode) {
             GameMode.CLASSIC -> 1009L
@@ -133,7 +134,8 @@ object LevelGenerator {
                 spec = spec,
                 maskCells = maskCells,
                 rng = rng,
-                requireNonTrivial = (attempt < 90)
+                requireNonTrivial = (attempt < 90),
+                requirePortalEngagement = (attempt < 45)
             )
             if (candidate != null) return candidate
         }
@@ -149,7 +151,8 @@ object LevelGenerator {
                 spec = fallbackSpec,
                 maskCells = maskCells,
                 rng = fallbackRng,
-                requireNonTrivial = false
+                requireNonTrivial = false,
+                requirePortalEngagement = false
             )
         )
     }
@@ -174,74 +177,76 @@ object LevelGenerator {
     ): List<Tile>? {
         if (remainingTiles.size <= 1) return remainingTiles
         val portalMap = RayTracer.buildPortalMap(portals)
-        val allPositions = remainingTiles.map { it.pos }
+        val expectedCount = remainingTiles.size
 
-        for (attempt in 0 until 32) {
+        // Group once into units (singletons and linked twin pairs).
+        val grouped = remainingTiles.groupBy { it.linkGroupId }
+        val baseUnits = ArrayList<List<Tile>>()
+        grouped.filterKeys { it != null }.values.forEach { baseUnits.add(it) }
+        grouped[null].orEmpty().forEach { baseUnits.add(listOf(it)) }
+
+        for (attempt in 0 until 64) {
             val rng = SeededRandom(saltSeed + attempt * 7919L)
-            val placed = LinkedHashMap<CellPos, Tile>(remainingTiles.size)
-            val grouped = remainingTiles.groupBy { it.linkGroupId }
-            val singles = grouped[null].orEmpty().toMutableList()
-            val twinGroups = grouped.filterKeys { it != null }.values.toMutableList()
+            // Forward peeling: remove currently-exposed, unfrozen units and assign each a clear exit ray.
+            // Because removing tiles only opens rays and melts adjacent ice, peeling never deadlocks a solvable layout.
+            val remaining = LinkedHashMap<CellPos, Tile>(expectedCount)
+            for (t in remainingTiles) remaining[t.pos] = t
+            val iceRemaining = HashMap<CellPos, Int>()
+            for (t in remainingTiles) {
+                if (t.isFrozen) iceRemaining[t.pos] = t.iceLayers
+            }
+            val unpeeledUnits = baseUnits.toMutableList()
+            val assignedDirs = HashMap<CellPos, Direction>(expectedCount)
 
-            rng.shuffle(singles)
-            rng.shuffle(twinGroups)
-
-            val units: MutableList<List<Tile>> = ArrayList()
-            for (g in twinGroups) units.add(g)
-            for (s in singles) units.add(listOf(s))
-            rng.shuffle(units)
-
-            val remainingUnits = units.toMutableList()
-            var stuck = 0
-            while (remainingUnits.isNotEmpty() && stuck < 20) {
-                val unit = remainingUnits.removeAt(0)
-                if (unit.size == 1) {
-                    val t = unit[0]
-                    val dirs = Direction.entries.toMutableList()
-                    rng.shuffle(dirs)
-                    val chosen = dirs.firstOrNull { d ->
-                        RayTracer.traceRay(size, t.pos, d, placed, portalMap).isClear
-                    }
-                    if (chosen != null) {
-                        placed[t.pos] = t.copy(direction = chosen)
-                        stuck = 0
-                    } else {
-                        remainingUnits.add(unit)
-                        stuck++
-                    }
-                } else {
-                    val t1 = unit[0]
-                    val t2 = unit[1]
-                    val dirs1 = Direction.entries.toMutableList()
-                    rng.shuffle(dirs1)
-                    var pairOk = false
-                    val temp1 = HashMap(placed).apply { put(t2.pos, t2) }
-                    val temp2 = HashMap(placed).apply { put(t1.pos, t1) }
-                    for (d1 in dirs1) {
-                        if (!RayTracer.traceRay(size, t1.pos, d1, temp1, portalMap).isClear) continue
-                        val dirs2 = Direction.entries.toMutableList()
-                        rng.shuffle(dirs2)
-                        val d2 = dirs2.firstOrNull { dir2 ->
-                            RayTracer.traceRay(size, t2.pos, dir2, temp2, portalMap).isClear
+            while (unpeeledUnits.isNotEmpty()) {
+                val peelable = ArrayList<Pair<List<Tile>, Map<CellPos, Direction>>>()
+                for (unit in unpeeledUnits) {
+                    if (unit.any { (iceRemaining[it.pos] ?: 0) > 0 }) continue
+                    val dirsForUnit = HashMap<CellPos, Direction>(unit.size)
+                    var allClear = true
+                    for (t in unit) {
+                        val clearDirs = Direction.entries.filter { d ->
+                            RayTracer.traceRay(size, t.pos, d, remaining, portalMap).isClear
                         }
-                        if (d2 != null) {
-                            placed[t1.pos] = t1.copy(direction = d1)
-                            placed[t2.pos] = t2.copy(direction = d2)
-                            pairOk = true
+                        if (clearDirs.isEmpty()) {
+                            allClear = false
                             break
                         }
+                        // Prefer a new direction so Shuffle visibly refreshes the board.
+                        val changedDirs = clearDirs.filter { it != t.direction }
+                        val pool = if (changedDirs.isNotEmpty() && attempt < 48) changedDirs else clearDirs
+                        dirsForUnit[t.pos] = pool[rng.nextInt(pool.size)]
                     }
-                    if (pairOk) {
-                        stuck = 0
-                    } else {
-                        remainingUnits.add(unit)
-                        stuck++
+                    if (allClear) {
+                        peelable.add(unit to dirsForUnit)
+                    }
+                }
+
+                if (peelable.isEmpty()) break
+
+                val (chosenUnit, chosenDirs) = peelable[rng.nextInt(peelable.size)]
+                unpeeledUnits.remove(chosenUnit)
+                for (t in chosenUnit) {
+                    assignedDirs[t.pos] = chosenDirs.getValue(t.pos)
+                    remaining.remove(t.pos)
+                }
+                for (t in chosenUnit) {
+                    for (d in Direction.entries) {
+                        val adj = CellPos(t.row + d.dr, t.col + d.dc)
+                        val layers = iceRemaining[adj] ?: continue
+                        if (layers <= 1) {
+                            iceRemaining.remove(adj)
+                        } else {
+                            iceRemaining[adj] = layers - 1
+                        }
                     }
                 }
             }
 
-            if (placed.size != allPositions.size) continue
-            val candidateTiles = placed.values.toList()
+            if (assignedDirs.size != expectedCount) continue
+            val candidateTiles = remainingTiles.map { t ->
+                t.copy(direction = assignedDirs.getValue(t.pos))
+            }
             if (RayTracer.solveForward(size, candidateTiles, portals) != null) {
                 return candidateTiles
             }
@@ -256,7 +261,8 @@ object LevelGenerator {
         spec: LevelSpec,
         maskCells: List<CellPos>,
         rng: SeededRandom,
-        requireNonTrivial: Boolean
+        requireNonTrivial: Boolean,
+        requirePortalEngagement: Boolean
     ): LevelData? {
         val portals = pickPortals(spec.size, maskCells, rng, spec.portalCount)
         val portalMap = RayTracer.buildPortalMap(portals)
@@ -372,6 +378,14 @@ object LevelGenerator {
             val totalGroups = tiles.size - twinsPlaced
             if (levelNumber >= 3 && mode != GameMode.DAILY && initMoves >= totalGroups) return null
             if (mode == GameMode.DAILY && initMoves >= (totalGroups * 0.65).toInt()) return null
+        }
+
+        if (spec.portalCount > 0 && requireNonTrivial && requirePortalEngagement) {
+            val anyUsesPortal = tiles.any { tile ->
+                RayTracer.traceRay(spec.size, tile.pos, tile.direction, placed, portalMap)
+                    .usedPortalIds.isNotEmpty()
+            }
+            if (!anyUsesPortal) return null
         }
 
         return LevelData(

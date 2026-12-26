@@ -5,6 +5,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.sin
 import kotlin.math.tanh
@@ -13,8 +14,8 @@ import kotlin.math.tanh
  * Pure-Kotlin procedural ambient soundtrack synthesizer (100% offline, zero external assets).
  * Generates seamless, softly normalized 16-bit mono PCM WAV loops tailored to each visual theme.
  *
- * Uses periodic chord/envelope math modulo loop duration so every loop wraps cleanly
- * without clicks or pops.
+ * Uses integer modulo sample indexing and equal-power circular cross-fade splicing
+ * so every loop wraps continuously with zero clicks or pops.
  */
 object ThemeMusicSynth {
 
@@ -70,24 +71,26 @@ object ThemeMusicSynth {
     fun generatePcmSamples(themeId: String): ShortArray {
         val spec = specFor(themeId)
         val totalSamples = (SAMPLE_RATE * spec.loopSeconds).toInt().coerceAtLeast(SAMPLE_RATE)
-        val buffer = DoubleArray(totalSamples)
+        val fadeSamples = minOf((SAMPLE_RATE * 0.06).toInt(), totalSamples / 10)
+        // Extra tail holds the exact natural continuation past totalSamples for equal-power splice
+        val rawBuffer = DoubleArray(totalSamples + fadeSamples)
 
         when (spec.themeId) {
-            "warm_alabaster" -> renderMorningCourtyard(buffer, totalSamples, spec.loopSeconds)
-            "midnight_synth" -> renderNeonHorizon(buffer, totalSamples, spec.loopSeconds)
-            "matcha_paper" -> renderBambooRain(buffer, totalSamples, spec.loopSeconds)
-            else -> renderNocturnalGlass(buffer, totalSamples, spec.loopSeconds)
+            "warm_alabaster" -> renderMorningCourtyard(rawBuffer, totalSamples, fadeSamples, spec.loopSeconds)
+            "midnight_synth" -> renderNeonHorizon(rawBuffer, totalSamples, fadeSamples, spec.loopSeconds)
+            "matcha_paper" -> renderBambooRain(rawBuffer, totalSamples, fadeSamples, spec.loopSeconds)
+            else -> renderNocturnalGlass(rawBuffer, totalSamples, fadeSamples, spec.loopSeconds)
         }
 
-        // Apply gentle seamless edge cross-blend (40ms) to guarantee click-free looping
-        val fadeSamples = minOf((SAMPLE_RATE * 0.04).toInt(), totalSamples / 10)
+        // Equal-power circular cross-fade: out[0] equals rawBuffer[totalSamples],
+        // the exact sample immediately after rawBuffer[totalSamples - 1].
+        val buffer = DoubleArray(totalSamples)
+        System.arraycopy(rawBuffer, 0, buffer, 0, totalSamples)
         for (i in 0 until fadeSamples) {
-            val f = i.toDouble() / fadeSamples
-            val startVal = buffer[i]
-            val endVal = buffer[totalSamples - fadeSamples + i]
-            // Cross-blend tail gracefully into head
-            buffer[i] = startVal * f + endVal * (1.0 - f) * 0.15
-            buffer[totalSamples - fadeSamples + i] = endVal * (1.0 - f) + startVal * f * 0.15
+            val t = i.toDouble() / fadeSamples.toDouble()
+            val fadeIn = sin(t * PI * 0.5)
+            val fadeOut = cos(t * PI * 0.5)
+            buffer[i] = rawBuffer[i] * fadeIn + rawBuffer[totalSamples + i] * fadeOut
         }
 
         // Soft analog limiter + peak normalization to -4.5 dBFS (~0.60 peak) so music sits calmly under SFX
@@ -107,11 +110,25 @@ object ThemeMusicSynth {
         return pcm
     }
 
+    private fun writeSample(
+        rawBuf: DoubleArray,
+        totalSamples: Int,
+        fadeSamples: Int,
+        rawIdx: Int,
+        sample: Double
+    ) {
+        val wrapped = rawIdx % totalSamples
+        rawBuf[wrapped] += sample
+        if (rawIdx in totalSamples until (totalSamples + fadeSamples)) {
+            rawBuf[rawIdx] += sample
+        }
+    }
+
     /**
      * Obsidian Pulse — Nocturnal Glass (D minor -> Bb major -> F major -> C major)
      * Lush detuned sine/triangle pads with slow breath swell + sparse glassy bell echoes.
      */
-    private fun renderNocturnalGlass(buf: DoubleArray, totalSamples: Int, loopSec: Double) {
+    private fun renderNocturnalGlass(buf: DoubleArray, totalSamples: Int, fadeSamples: Int, loopSec: Double) {
         val barSec = loopSec / 4.0
         val chords = arrayOf(
             doubleArrayOf(146.83, 220.00, 261.63, 329.63), // Dm7
@@ -119,9 +136,8 @@ object ThemeMusicSynth {
             doubleArrayOf(174.61, 220.00, 261.63, 329.63), // Fmaj7
             doubleArrayOf(130.81, 196.00, 246.94, 293.66)  // C9sus-ish
         )
-        addPadChords(buf, totalSamples, loopSec, barSec, chords, warmth = 0.18, amp = 0.20, detuneHz = 0.55)
+        addPadChords(buf, totalSamples, fadeSamples, barSec, chords, warmth = 0.18, amp = 0.20, detuneHz = 0.55)
 
-        // Sparse glassy bell echoes (high D5/F5/A5/C6/E5)
         val bellNotes = listOf(
             0.00 to 587.33, 1.50 to 659.25, 2.50 to 523.25,
             4.00 to 440.00, 5.75 to 587.33, 6.75 to 698.46,
@@ -130,9 +146,8 @@ object ThemeMusicSynth {
         )
         val beatSec = barSec / 4.0
         for ((beat, freq) in bellNotes) {
-            addGlassBell(buf, totalSamples, loopSec, beat * beatSec, freq, duration = 2.6, amp = 0.16)
-            // Subtle echo repeat
-            addGlassBell(buf, totalSamples, loopSec, (beat + 0.75) * beatSec, freq, duration = 1.9, amp = 0.06)
+            addGlassBell(buf, totalSamples, fadeSamples, beat * beatSec, freq, duration = 2.6, amp = 0.16)
+            addGlassBell(buf, totalSamples, fadeSamples, (beat + 0.75) * beatSec, freq, duration = 1.9, amp = 0.06)
         }
     }
 
@@ -140,7 +155,7 @@ object ThemeMusicSynth {
      * Warm Alabaster — Morning Courtyard (G major -> D/F# -> Em7 -> Cadd9)
      * Airy kalimba/marimba plucks over a gentle warm electric-piano bed.
      */
-    private fun renderMorningCourtyard(buf: DoubleArray, totalSamples: Int, loopSec: Double) {
+    private fun renderMorningCourtyard(buf: DoubleArray, totalSamples: Int, fadeSamples: Int, loopSec: Double) {
         val barSec = loopSec / 4.0
         val chords = arrayOf(
             doubleArrayOf(196.00, 246.94, 293.66, 369.99), // Gmaj7
@@ -148,7 +163,7 @@ object ThemeMusicSynth {
             doubleArrayOf(164.81, 246.94, 293.66, 392.00), // Em7
             doubleArrayOf(130.81, 196.00, 293.66, 329.63)  // Cadd9
         )
-        addPadChords(buf, totalSamples, loopSec, barSec, chords, warmth = 0.24, amp = 0.16, detuneHz = 0.35)
+        addPadChords(buf, totalSamples, fadeSamples, barSec, chords, warmth = 0.24, amp = 0.16, detuneHz = 0.35)
 
         val pattern = listOf(
             0.0 to 392.00, 0.5 to 493.88, 1.0 to 587.33, 2.0 to 739.99, 3.0 to 587.33,
@@ -158,7 +173,7 @@ object ThemeMusicSynth {
         )
         val beatSec = barSec / 4.0
         for ((beat, freq) in pattern) {
-            addKalimbaPluck(buf, totalSamples, loopSec, beat * beatSec, freq, duration = 0.85, amp = 0.21)
+            addKalimbaPluck(buf, totalSamples, fadeSamples, beat * beatSec, freq, duration = 0.85, amp = 0.21)
         }
     }
 
@@ -166,7 +181,7 @@ object ThemeMusicSynth {
      * Midnight Synth — Neon Horizon (Cm9 -> Abmaj7 -> Fm9 -> G7sus4)
      * Retro analog pad swells + dreamy eighth-note synth arpeggio + gentle warm sub pulse.
      */
-    private fun renderNeonHorizon(buf: DoubleArray, totalSamples: Int, loopSec: Double) {
+    private fun renderNeonHorizon(buf: DoubleArray, totalSamples: Int, fadeSamples: Int, loopSec: Double) {
         val barSec = loopSec / 4.0
         val chords = arrayOf(
             doubleArrayOf(130.81, 155.56, 196.00, 233.08, 293.66), // Cm9
@@ -174,9 +189,8 @@ object ThemeMusicSynth {
             doubleArrayOf(87.31, 130.81, 155.56, 207.65, 261.63),  // Fm9
             doubleArrayOf(98.00, 146.83, 196.00, 261.63)           // G7sus4
         )
-        addPadChords(buf, totalSamples, loopSec, barSec, chords, warmth = 0.30, amp = 0.17, detuneHz = 0.90)
+        addPadChords(buf, totalSamples, fadeSamples, barSec, chords, warmth = 0.30, amp = 0.17, detuneHz = 0.90)
 
-        // Dreamy 8th-note synth arpeggios
         val beatSec = barSec / 4.0
         val stepSec = beatSec / 2.0
         val arpPools = arrayOf(
@@ -190,12 +204,11 @@ object ThemeMusicSynth {
             for (step in 0 until 8) {
                 val startSec = bar * barSec + step * stepSec
                 val freq = pool[step]
-                addSoftSynthNote(buf, totalSamples, loopSec, startSec, freq, duration = stepSec * 1.6, amp = 0.095)
+                addSoftSynthNote(buf, totalSamples, fadeSamples, startSec, freq, duration = stepSec * 1.6, amp = 0.095)
             }
-            // Gentle sub-bass pulse on beat 1 & beat 3
             val root = chords[bar][0] * 0.5
-            addSubPulse(buf, totalSamples, loopSec, bar * barSec, root, duration = beatSec * 1.8, amp = 0.22)
-            addSubPulse(buf, totalSamples, loopSec, bar * barSec + beatSec * 2.0, root, duration = beatSec * 1.8, amp = 0.14)
+            addSubPulse(buf, totalSamples, fadeSamples, bar * barSec, root, duration = beatSec * 1.8, amp = 0.22)
+            addSubPulse(buf, totalSamples, fadeSamples, bar * barSec + beatSec * 2.0, root, duration = beatSec * 1.8, amp = 0.14)
         }
     }
 
@@ -203,7 +216,7 @@ object ThemeMusicSynth {
      * Matcha Paper — Bamboo Rain (D major pentatonic: D, E, F#, A, B)
      * Serene plucked koto harmonics + slow breathing wind-flute/pad bed.
      */
-    private fun renderBambooRain(buf: DoubleArray, totalSamples: Int, loopSec: Double) {
+    private fun renderBambooRain(buf: DoubleArray, totalSamples: Int, fadeSamples: Int, loopSec: Double) {
         val barSec = loopSec / 4.0
         val chords = arrayOf(
             doubleArrayOf(146.83, 220.00, 293.66, 369.99), // D5add3 open
@@ -211,7 +224,7 @@ object ThemeMusicSynth {
             doubleArrayOf(164.81, 220.00, 293.66, 369.99), // Em9/A airy
             doubleArrayOf(110.00, 164.81, 220.00, 293.66)  // Asus4
         )
-        addPadChords(buf, totalSamples, loopSec, barSec, chords, warmth = 0.12, amp = 0.17, detuneHz = 0.25)
+        addPadChords(buf, totalSamples, fadeSamples, barSec, chords, warmth = 0.12, amp = 0.17, detuneHz = 0.25)
 
         val beatSec = barSec / 4.0
         val koto = listOf(
@@ -221,17 +234,16 @@ object ThemeMusicSynth {
             12.0 to 659.25, 13.5 to 587.33, 14.75 to 440.00
         )
         for ((beat, freq) in koto) {
-            addKotoPluck(buf, totalSamples, loopSec, beat * beatSec, freq, duration = 2.0, amp = 0.18)
+            addKotoPluck(buf, totalSamples, fadeSamples, beat * beatSec, freq, duration = 2.0, amp = 0.18)
         }
-        // Subtle airy bamboo shimmer swells
-        addGlassBell(buf, totalSamples, loopSec, 0.5 * beatSec, 1174.66, duration = 3.2, amp = 0.05)
-        addGlassBell(buf, totalSamples, loopSec, 8.5 * beatSec, 987.77, duration = 3.2, amp = 0.05)
+        addGlassBell(buf, totalSamples, fadeSamples, 0.5 * beatSec, 1174.66, duration = 3.2, amp = 0.05)
+        addGlassBell(buf, totalSamples, fadeSamples, 8.5 * beatSec, 987.77, duration = 3.2, amp = 0.05)
     }
 
     private fun addPadChords(
         buf: DoubleArray,
         totalSamples: Int,
-        loopSec: Double,
+        fadeSamples: Int,
         barSec: Double,
         chords: Array<DoubleArray>,
         warmth: Double,
@@ -241,7 +253,7 @@ object ThemeMusicSynth {
         val overlapSec = barSec * 0.45
         val chordDur = barSec + overlapSec
         for (idx in chords.indices) {
-            val startSec = idx * barSec
+            val startSample = (idx * barSec * SAMPLE_RATE).toInt()
             val chord = chords[idx]
             val noteCount = chord.size.toDouble()
             val numSamples = (chordDur * SAMPLE_RATE).toInt()
@@ -258,8 +270,7 @@ object ThemeMusicSynth {
                         sin(2.0 * PI * (f + d) * t) * 0.30 +
                         sin(2.0 * PI * (f * 2.0) * t) * warmth * 0.25
                 }
-                val outIdx = (((startSec + t) % loopSec) * SAMPLE_RATE).toInt().coerceIn(0, totalSamples - 1)
-                buf[outIdx] += (mix / noteCount) * env * lfo * amp
+                writeSample(buf, totalSamples, fadeSamples, startSample + s, (mix / noteCount) * env * lfo * amp)
             }
         }
     }
@@ -267,12 +278,13 @@ object ThemeMusicSynth {
     private fun addGlassBell(
         buf: DoubleArray,
         totalSamples: Int,
-        loopSec: Double,
+        fadeSamples: Int,
         startSec: Double,
         freq: Double,
         duration: Double,
         amp: Double
     ) {
+        val startSample = (startSec * SAMPLE_RATE).toInt()
         val numSamples = (duration * SAMPLE_RATE).toInt()
         for (s in 0 until numSamples) {
             val t = s.toDouble() / SAMPLE_RATE
@@ -280,20 +292,20 @@ object ThemeMusicSynth {
             val tone = 0.72 * sin(2.0 * PI * freq * t) +
                 0.22 * sin(2.0 * PI * freq * 2.002 * t) * exp(-t * 3.8) +
                 0.08 * sin(2.0 * PI * freq * 3.0 * t) * exp(-t * 6.0)
-            val outIdx = (((startSec + t) % loopSec) * SAMPLE_RATE).toInt().coerceIn(0, totalSamples - 1)
-            buf[outIdx] += tone * env * amp
+            writeSample(buf, totalSamples, fadeSamples, startSample + s, tone * env * amp)
         }
     }
 
     private fun addKalimbaPluck(
         buf: DoubleArray,
         totalSamples: Int,
-        loopSec: Double,
+        fadeSamples: Int,
         startSec: Double,
         freq: Double,
         duration: Double,
         amp: Double
     ) {
+        val startSample = (startSec * SAMPLE_RATE).toInt()
         val numSamples = (duration * SAMPLE_RATE).toInt()
         for (s in 0 until numSamples) {
             val t = s.toDouble() / SAMPLE_RATE
@@ -301,45 +313,44 @@ object ThemeMusicSynth {
             val tone = 0.80 * sin(2.0 * PI * freq * t) +
                 0.18 * sin(2.0 * PI * freq * 2.0 * t) * exp(-t * 14.0) +
                 0.06 * sin(2.0 * PI * freq * 4.0 * t) * exp(-t * 28.0)
-            val outIdx = (((startSec + t) % loopSec) * SAMPLE_RATE).toInt().coerceIn(0, totalSamples - 1)
-            buf[outIdx] += tone * env * amp
+            writeSample(buf, totalSamples, fadeSamples, startSample + s, tone * env * amp)
         }
     }
 
     private fun addKotoPluck(
         buf: DoubleArray,
         totalSamples: Int,
-        loopSec: Double,
+        fadeSamples: Int,
         startSec: Double,
         freq: Double,
         duration: Double,
         amp: Double
     ) {
+        val startSample = (startSec * SAMPLE_RATE).toInt()
         val numSamples = (duration * SAMPLE_RATE).toInt()
         var phase = 0.0
         for (s in 0 until numSamples) {
             val t = s.toDouble() / SAMPLE_RATE
-            // Gentle pitch bend settle mimics plucked silk string
             val bend = 1.0 + 0.008 * exp(-t * 22.0)
             phase += 2.0 * PI * freq * bend / SAMPLE_RATE
             val env = (1.0 - exp(-t * 260.0)) * exp(-t * 2.6)
             val tone = 0.65 * sin(phase) +
                 0.24 * sin(phase * 2.0) * exp(-t * 5.2) +
                 0.11 * sin(phase * 3.0) * exp(-t * 9.5)
-            val outIdx = (((startSec + t) % loopSec) * SAMPLE_RATE).toInt().coerceIn(0, totalSamples - 1)
-            buf[outIdx] += tone * env * amp
+            writeSample(buf, totalSamples, fadeSamples, startSample + s, tone * env * amp)
         }
     }
 
     private fun addSoftSynthNote(
         buf: DoubleArray,
         totalSamples: Int,
-        loopSec: Double,
+        fadeSamples: Int,
         startSec: Double,
         freq: Double,
         duration: Double,
         amp: Double
     ) {
+        val startSample = (startSec * SAMPLE_RATE).toInt()
         val numSamples = (duration * SAMPLE_RATE).toInt()
         for (s in 0 until numSamples) {
             val t = s.toDouble() / SAMPLE_RATE
@@ -347,27 +358,26 @@ object ThemeMusicSynth {
             val tone = 0.62 * sin(2.0 * PI * freq * t) +
                 0.26 * sin(2.0 * PI * (freq * 1.003) * t) +
                 0.12 * sin(2.0 * PI * (freq * 2.0) * t) * exp(-t * 9.0)
-            val outIdx = (((startSec + t) % loopSec) * SAMPLE_RATE).toInt().coerceIn(0, totalSamples - 1)
-            buf[outIdx] += tone * env * amp
+            writeSample(buf, totalSamples, fadeSamples, startSample + s, tone * env * amp)
         }
     }
 
     private fun addSubPulse(
         buf: DoubleArray,
         totalSamples: Int,
-        loopSec: Double,
+        fadeSamples: Int,
         startSec: Double,
         freq: Double,
         duration: Double,
         amp: Double
     ) {
+        val startSample = (startSec * SAMPLE_RATE).toInt()
         val numSamples = (duration * SAMPLE_RATE).toInt()
         for (s in 0 until numSamples) {
             val t = s.toDouble() / SAMPLE_RATE
             val env = (1.0 - exp(-t * 42.0)) * exp(-t * 3.2)
             val tone = sin(2.0 * PI * freq * t)
-            val outIdx = (((startSec + t) % loopSec) * SAMPLE_RATE).toInt().coerceIn(0, totalSamples - 1)
-            buf[outIdx] += tone * env * amp
+            writeSample(buf, totalSamples, fadeSamples, startSample + s, tone * env * amp)
         }
     }
 

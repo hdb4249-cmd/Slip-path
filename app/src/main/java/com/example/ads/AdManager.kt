@@ -3,12 +3,15 @@ package com.example.ads
 import android.app.Activity
 import android.app.Application
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.DefaultLifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.ProcessLifecycleOwner
 import com.example.BuildConfig
+import com.example.MainActivity
 import com.google.android.gms.ads.AdError
 import com.google.android.gms.ads.AdRequest
 import com.google.android.gms.ads.FullScreenContentCallback
@@ -37,6 +40,7 @@ class AdManager(private val application: Application) :
     DefaultLifecycleObserver {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val consentInformation: ConsentInformation =
         UserMessagingPlatform.getConsentInformation(application)
     private val mobileAdsInitialized = AtomicBoolean(false)
@@ -62,12 +66,18 @@ class AdManager(private val application: Application) :
     private var isLoadingInterstitial = false
     private var isLoadingRewarded = false
     private var isLoadingAppOpen = false
-    private var isShowingFullScreenAd = false
+    @Volatile private var isShowingFullScreenAd = false
+    @Volatile private var isShowingConsentForm = false
 
-    private fun setFullScreenAdShowing(showing: Boolean) {
-        isShowingFullScreenAd = showing
-        onFullScreenAdVisibilityChanged?.invoke(showing)
-    }
+    private var interstitialRetryAttempt = 0
+    private var rewardedRetryAttempt = 0
+    private var appOpenRetryAttempt = 0
+
+    private var interstitialRetryRunnable: Runnable? = null
+    private var rewardedRetryRunnable: Runnable? = null
+    private var appOpenRetryRunnable: Runnable? = null
+
+    private val retryDelaysMs = longArrayOf(15_000L, 30_000L, 60_000L)
 
     private var currentActivityRef: WeakReference<Activity>? = null
 
@@ -76,18 +86,40 @@ class AdManager(private val application: Application) :
         ProcessLifecycleOwner.get().lifecycle.addObserver(this)
     }
 
+    private fun setFullScreenAdShowing(showing: Boolean) {
+        isShowingFullScreenAd = showing
+        onFullScreenAdVisibilityChanged?.invoke(showing)
+    }
+
+    private fun isActivityUsable(activity: Activity?): Boolean =
+        activity != null && !activity.isFinishing && !activity.isDestroyed
+
+    private fun trackIfHostActivity(activity: Activity) {
+        if (!isShowingFullScreenAd && activity is MainActivity) {
+            currentActivityRef = WeakReference(activity)
+        }
+    }
+
     fun gatherConsentAndInitialize(activity: Activity) {
         val params = ConsentRequestParameters.Builder().build()
         consentInformation.requestConsentInfoUpdate(
             activity,
             params,
             {
+                if (!isActivityUsable(activity)) {
+                    refreshConsentFlags()
+                    initializeAdsIfPermitted()
+                    return@requestConsentInfoUpdate
+                }
+                isShowingConsentForm = true
                 UserMessagingPlatform.loadAndShowConsentFormIfRequired(activity) {
+                    isShowingConsentForm = false
                     refreshConsentFlags()
                     initializeAdsIfPermitted()
                 }
             },
             {
+                isShowingConsentForm = false
                 refreshConsentFlags()
                 initializeAdsIfPermitted()
             }
@@ -99,7 +131,13 @@ class AdManager(private val application: Application) :
     }
 
     fun showPrivacyOptionsForm(activity: Activity, onDismiss: () -> Unit = {}) {
+        if (!isActivityUsable(activity)) {
+            onDismiss()
+            return
+        }
+        isShowingConsentForm = true
         UserMessagingPlatform.showPrivacyOptionsForm(activity) {
+            isShowingConsentForm = false
             refreshConsentFlags()
             initializeAdsIfPermitted()
             onDismiss()
@@ -107,7 +145,11 @@ class AdManager(private val application: Application) :
     }
 
     private fun refreshConsentFlags() {
-        _canRequestAds.value = consentInformation.canRequestAds()
+        val canRequest = consentInformation.canRequestAds()
+        _canRequestAds.value = canRequest
+        if (!canRequest) {
+            cancelAllRetries()
+        }
         _isPrivacyOptionsRequired.value =
             consentInformation.privacyOptionsRequirementStatus ==
                 ConsentInformation.PrivacyOptionsRequirementStatus.REQUIRED
@@ -139,8 +181,38 @@ class AdManager(private val application: Application) :
         preloadAppOpen()
     }
 
+    private fun cancelAllRetries() {
+        interstitialRetryRunnable?.let { mainHandler.removeCallbacks(it) }
+        rewardedRetryRunnable?.let { mainHandler.removeCallbacks(it) }
+        appOpenRetryRunnable?.let { mainHandler.removeCallbacks(it) }
+        interstitialRetryRunnable = null
+        rewardedRetryRunnable = null
+        appOpenRetryRunnable = null
+    }
+
+    private fun scheduleRetry(
+        attempt: Int,
+        setAttempt: (Int) -> Unit,
+        cancelExisting: () -> Unit,
+        setRunnable: (Runnable) -> Unit,
+        action: () -> Unit
+    ) {
+        if (!_canRequestAds.value) return
+        cancelExisting()
+        val idx = attempt.coerceIn(0, retryDelaysMs.lastIndex)
+        val delayMs = retryDelaysMs[idx]
+        setAttempt((attempt + 1).coerceAtMost(retryDelaysMs.lastIndex))
+        val runnable = Runnable {
+            if (_canRequestAds.value) action()
+        }
+        setRunnable(runnable)
+        mainHandler.postDelayed(runnable, delayMs)
+    }
+
     fun preloadInterstitial() {
         if (!_canRequestAds.value || isLoadingInterstitial || interstitialAd != null) return
+        interstitialRetryRunnable?.let { mainHandler.removeCallbacks(it) }
+        interstitialRetryRunnable = null
         isLoadingInterstitial = true
         InterstitialAd.load(
             application,
@@ -150,11 +222,21 @@ class AdManager(private val application: Application) :
                 override fun onAdLoaded(ad: InterstitialAd) {
                     interstitialAd = ad
                     isLoadingInterstitial = false
+                    interstitialRetryAttempt = 0
                 }
 
                 override fun onAdFailedToLoad(error: LoadAdError) {
                     interstitialAd = null
                     isLoadingInterstitial = false
+                    scheduleRetry(
+                        attempt = interstitialRetryAttempt,
+                        setAttempt = { interstitialRetryAttempt = it },
+                        cancelExisting = {
+                            interstitialRetryRunnable?.let { mainHandler.removeCallbacks(it) }
+                        },
+                        setRunnable = { interstitialRetryRunnable = it },
+                        action = ::preloadInterstitial
+                    )
                 }
             }
         )
@@ -162,6 +244,8 @@ class AdManager(private val application: Application) :
 
     fun preloadRewarded() {
         if (!_canRequestAds.value || isLoadingRewarded || rewardedAd != null) return
+        rewardedRetryRunnable?.let { mainHandler.removeCallbacks(it) }
+        rewardedRetryRunnable = null
         isLoadingRewarded = true
         RewardedAd.load(
             application,
@@ -171,6 +255,7 @@ class AdManager(private val application: Application) :
                 override fun onAdLoaded(ad: RewardedAd) {
                     rewardedAd = ad
                     isLoadingRewarded = false
+                    rewardedRetryAttempt = 0
                     _isRewardedReady.value = true
                 }
 
@@ -178,6 +263,15 @@ class AdManager(private val application: Application) :
                     rewardedAd = null
                     isLoadingRewarded = false
                     _isRewardedReady.value = false
+                    scheduleRetry(
+                        attempt = rewardedRetryAttempt,
+                        setAttempt = { rewardedRetryAttempt = it },
+                        cancelExisting = {
+                            rewardedRetryRunnable?.let { mainHandler.removeCallbacks(it) }
+                        },
+                        setRunnable = { rewardedRetryRunnable = it },
+                        action = ::preloadRewarded
+                    )
                 }
             }
         )
@@ -185,6 +279,8 @@ class AdManager(private val application: Application) :
 
     fun preloadAppOpen() {
         if (!_canRequestAds.value || isLoadingAppOpen || isAppOpenFresh()) return
+        appOpenRetryRunnable?.let { mainHandler.removeCallbacks(it) }
+        appOpenRetryRunnable = null
         isLoadingAppOpen = true
         AppOpenAd.load(
             application,
@@ -195,11 +291,21 @@ class AdManager(private val application: Application) :
                     appOpenAd = ad
                     appOpenLoadTimeMs = SystemClock.elapsedRealtime()
                     isLoadingAppOpen = false
+                    appOpenRetryAttempt = 0
                 }
 
                 override fun onAdFailedToLoad(error: LoadAdError) {
                     appOpenAd = null
                     isLoadingAppOpen = false
+                    scheduleRetry(
+                        attempt = appOpenRetryAttempt,
+                        setAttempt = { appOpenRetryAttempt = it },
+                        cancelExisting = {
+                            appOpenRetryRunnable?.let { mainHandler.removeCallbacks(it) }
+                        },
+                        setRunnable = { appOpenRetryRunnable = it },
+                        action = ::preloadAppOpen
+                    )
                 }
             }
         )
@@ -221,12 +327,23 @@ class AdManager(private val application: Application) :
     ) {
         val now = SystemClock.elapsedRealtime()
         val ad = interstitialAd
-        if (!_canRequestAds.value || isShowingFullScreenAd || ad == null ||
+        if (!_canRequestAds.value ||
+            !isActivityUsable(activity) ||
+            isShowingFullScreenAd ||
+            isShowingConsentForm ||
+            ad == null ||
             !cooldownPolicy.canShowInterstitial(completedLevelNumber, now)
         ) {
             preloadInterstitial()
             onComplete()
             return
+        }
+
+        val completedOnce = AtomicBoolean(false)
+        fun finishOnce() {
+            if (completedOnce.compareAndSet(false, true)) {
+                mainHandler.post(onComplete)
+            }
         }
 
         setFullScreenAdShowing(true)
@@ -239,13 +356,13 @@ class AdManager(private val application: Application) :
             override fun onAdDismissedFullScreenContent() {
                 setFullScreenAdShowing(false)
                 preloadInterstitial()
-                onComplete()
+                finishOnce()
             }
 
             override fun onAdFailedToShowFullScreenContent(error: AdError) {
                 setFullScreenAdShowing(false)
                 preloadInterstitial()
-                onComplete()
+                finishOnce()
             }
         }
         ad.show(activity)
@@ -257,16 +374,34 @@ class AdManager(private val application: Application) :
         onUnavailable: () -> Unit
     ) {
         val ad = rewardedAd
-        if (!_canRequestAds.value || isShowingFullScreenAd || ad == null) {
+        if (!_canRequestAds.value ||
+            !isActivityUsable(activity) ||
+            isShowingFullScreenAd ||
+            isShowingConsentForm ||
+            ad == null
+        ) {
             preloadRewarded()
-            onUnavailable()
+            mainHandler.post(onUnavailable)
             return
         }
 
         setFullScreenAdShowing(true)
         rewardedAd = null
         _isRewardedReady.value = false
-        var rewardGranted = false
+        val rewardGranted = AtomicBoolean(false)
+        val callbackDispatched = AtomicBoolean(false)
+
+        fun dispatchRewardOnce() {
+            if (rewardGranted.get() && callbackDispatched.compareAndSet(false, true)) {
+                mainHandler.post(onRewardEarned)
+            }
+        }
+
+        fun dispatchUnavailableOnce() {
+            if (callbackDispatched.compareAndSet(false, true)) {
+                mainHandler.post(onUnavailable)
+            }
+        }
 
         ad.fullScreenContentCallback = object : FullScreenContentCallback() {
             override fun onAdShowedFullScreenContent() {
@@ -276,32 +411,30 @@ class AdManager(private val application: Application) :
             override fun onAdDismissedFullScreenContent() {
                 setFullScreenAdShowing(false)
                 preloadRewarded()
-                if (rewardGranted) {
-                    onRewardEarned()
-                }
+                dispatchRewardOnce()
             }
 
             override fun onAdFailedToShowFullScreenContent(error: AdError) {
                 setFullScreenAdShowing(false)
                 preloadRewarded()
-                onUnavailable()
+                dispatchUnavailableOnce()
             }
         }
 
         ad.show(activity) {
-            rewardGranted = true
+            rewardGranted.set(true)
         }
     }
 
     override fun onStart(owner: LifecycleOwner) {
         val now = SystemClock.elapsedRealtime()
         val activity = currentActivityRef?.get()
-        if (!cooldownPolicy.canShowAppOpen(now, isShowingFullScreenAd)) {
+        if (!cooldownPolicy.canShowAppOpen(now, isShowingFullScreenAd || isShowingConsentForm)) {
             cooldownPolicy.clearBackgroundTimestamp()
             return
         }
         val ad = appOpenAd
-        if (!_canRequestAds.value || activity == null || activity.isFinishing || ad == null || !isAppOpenFresh()) {
+        if (!_canRequestAds.value || !isActivityUsable(activity) || ad == null || !isAppOpenFresh()) {
             cooldownPolicy.clearBackgroundTimestamp()
             preloadAppOpen()
             return
@@ -324,23 +457,21 @@ class AdManager(private val application: Application) :
                 preloadAppOpen()
             }
         }
-        ad.show(activity)
+        ad.show(activity!!)
     }
 
     override fun onStop(owner: LifecycleOwner) {
-        if (!isShowingFullScreenAd) {
+        if (!isShowingFullScreenAd && !isShowingConsentForm) {
             cooldownPolicy.onAppBackgrounded(SystemClock.elapsedRealtime())
         }
     }
 
     override fun onActivityStarted(activity: Activity) {
-        if (!isShowingFullScreenAd) {
-            currentActivityRef = WeakReference(activity)
-        }
+        trackIfHostActivity(activity)
     }
 
     override fun onActivityResumed(activity: Activity) {
-        currentActivityRef = WeakReference(activity)
+        trackIfHostActivity(activity)
     }
 
     override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit

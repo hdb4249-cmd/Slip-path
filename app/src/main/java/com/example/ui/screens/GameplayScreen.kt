@@ -68,6 +68,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.example.R
 import com.example.ads.AdManager
 import com.example.ads.BannerAdSlot
@@ -112,7 +113,7 @@ fun GameplayScreen(
     val context = LocalContext.current
     val active = state.activeLevel
 
-    AmbientBackdrop(intensity = 0.72f) {
+    AmbientBackdrop(intensity = 0.72f, animate = false) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -148,13 +149,14 @@ fun GameplayScreen(
                         )
                     }
 
-                    // Right: HUD & utility dock rail
+                    // Right: scrollable HUD & utility dock rail (safe on short rotated phones & large fonts)
                     Column(
                         modifier = Modifier
                             .weight(0.8f)
                             .widthIn(max = 320.dp)
-                            .fillMaxHeight(),
-                        verticalArrangement = Arrangement.SpaceBetween,
+                            .fillMaxHeight()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(20.dp, Alignment.CenterVertically),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         GameplayTopHud(
@@ -247,11 +249,14 @@ fun GameplayScreen(
                 },
                 onSystemShare = {
                     val text = active.shareCardText ?: return@LevelCompleteDialog
-                    val intent = Intent(Intent.ACTION_SEND).apply {
-                        type = "text/plain"
-                        putExtra(Intent.EXTRA_TEXT, text)
+                    val chooserTitle = context.getString(R.string.share_result_chooser)
+                    runCatching {
+                        val intent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, text)
+                        }
+                        context.startActivity(Intent.createChooser(intent, chooserTitle))
                     }
-                    context.startActivity(Intent.createChooser(intent, "Share SlipPath result"))
                 }
             )
         }
@@ -269,24 +274,31 @@ fun GameplayScreen(
         }
 
         GameplayOverlay.REWARDED_PROMPT_HINT -> RewardedOfferDialog(
-            title = "Need a Hint?",
-            body = "Watch short video to reveal the next guaranteed-clear arrow.",
+            title = stringResource(R.string.hint_offer_title),
+            body = stringResource(R.string.hint_offer_body),
             onWatch = onWatchAdHint,
             onDismiss = onDismissOverlay
         )
 
         GameplayOverlay.REWARDED_PROMPT_SHIELD -> RewardedOfferDialog(
-            title = "Equip a Shield",
-            body = "Watch short video to block your next mistake and restore +1 heart if below max.",
+            title = stringResource(R.string.shield_offer_title),
+            body = stringResource(R.string.shield_offer_body),
             onWatch = onWatchAdShield,
             onDismiss = onDismissOverlay
         )
 
-        GameplayOverlay.CONFIRM_RESET -> Dialog(onDismissRequest = onDismissOverlay) {
+        GameplayOverlay.CONFIRM_RESET -> Dialog(
+            onDismissRequest = onDismissOverlay,
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
             Surface(
                 color = palette.surface,
                 shape = RoundedCornerShape(24.dp),
-                border = BorderStroke(1.dp, palette.outline)
+                border = BorderStroke(1.dp, palette.outline),
+                modifier = Modifier
+                    .padding(20.dp)
+                    .widthIn(max = 420.dp)
+                    .fillMaxWidth()
             ) {
                 Column(
                     modifier = Modifier
@@ -296,12 +308,12 @@ fun GameplayScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Text(
-                        text = "Restart level?",
+                        text = stringResource(R.string.restart_title),
                         style = MaterialTheme.typography.headlineSmall,
                         color = palette.onBackground
                     )
                     Text(
-                        text = "Your current board progress will reset to the beginning.",
+                        text = stringResource(R.string.restart_body),
                         style = MaterialTheme.typography.bodyMedium,
                         color = palette.onMuted,
                         textAlign = TextAlign.Center
@@ -400,14 +412,14 @@ private fun GameplayTopHud(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 HudIconBadgeButton(
                     icon = if (state.progress.musicEnabled) Icons.Rounded.MusicNote else Icons.Rounded.MusicOff,
-                    contentDescription = "Toggle background music",
+                    contentDescription = stringResource(R.string.toggle_music_cd),
                     tint = if (state.progress.musicEnabled) palette.primary else palette.onMuted,
                     onClick = onToggleMusic,
                     modifier = Modifier.testTag("gameplay_music_toggle")
                 )
                 HudIconBadgeButton(
                     icon = if (state.progress.soundEnabled) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
-                    contentDescription = "Toggle sound",
+                    contentDescription = stringResource(R.string.toggle_sound_cd),
                     onClick = onToggleSound,
                     modifier = Modifier.testTag("gameplay_sound_toggle")
                 )
@@ -426,7 +438,7 @@ private fun GameplayTopHud(
                 ) {
                     if (active.data.mode == GameMode.ZEN) {
                         Text(
-                            text = "ZEN • ∞ Hearts",
+                            text = stringResource(R.string.gameplay_zen_hearts),
                             style = MaterialTheme.typography.labelLarge,
                             color = palette.primary
                         )
@@ -537,8 +549,8 @@ private fun BoardArea(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.padding(bottom = 8.dp)
             ) {
-                if (hasPortals) TwistTag("Portals", palette.portalA)
-                if (hasTwins) TwistTag("Linked Twins", palette.onBackground)
+                if (hasPortals) TwistTag(stringResource(R.string.twist_portals), palette.portalA)
+                if (hasTwins) TwistTag(stringResource(R.string.twist_linked_twins), palette.onBackground)
                 if (hasIce) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -550,7 +562,11 @@ private fun BoardArea(
                             tint = palette.iceTint,
                             modifier = Modifier.size(13.dp)
                         )
-                        Text("Ice", style = MaterialTheme.typography.labelSmall, color = palette.onMuted)
+                        Text(
+                            text = stringResource(R.string.twist_ice),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.onMuted
+                        )
                     }
                 }
             }
@@ -646,11 +662,18 @@ private fun LevelCompleteDialog(
     onSystemShare: () -> Unit
 ) {
     val palette = LocalSlipPathPalette.current
-    Dialog(onDismissRequest = {}) {
+    Dialog(
+        onDismissRequest = {},
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
         Surface(
             color = palette.surface,
             shape = RoundedCornerShape(26.dp),
-            border = BorderStroke(1.dp, palette.outline)
+            border = BorderStroke(1.dp, palette.outline),
+            modifier = Modifier
+                .padding(20.dp)
+                .widthIn(max = 420.dp)
+                .fillMaxWidth()
         ) {
             Column(
                 modifier = Modifier
@@ -660,7 +683,11 @@ private fun LevelCompleteDialog(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
-                    text = if (active.data.mode == GameMode.DAILY) "Daily Complete!" else "Cleared!",
+                    text = if (active.data.mode == GameMode.DAILY) {
+                        stringResource(R.string.gameplay_daily_complete_title)
+                    } else {
+                        stringResource(R.string.gameplay_cleared_title)
+                    },
                     style = MaterialTheme.typography.headlineSmall,
                     color = palette.onBackground
                 )
@@ -736,7 +763,7 @@ private fun LevelCompleteDialog(
                         )
                         Spacer(Modifier.size(8.dp))
                         Text(
-                            "Watch short video • 2× Coins",
+                            text = stringResource(R.string.double_coins_ad_label),
                             color = palette.warningText,
                             fontWeight = FontWeight.Bold
                         )
@@ -780,11 +807,18 @@ private fun OutOfHeartsDialog(
     onHome: () -> Unit
 ) {
     val palette = LocalSlipPathPalette.current
-    Dialog(onDismissRequest = {}) {
+    Dialog(
+        onDismissRequest = {},
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
         Surface(
             color = palette.surface,
             shape = RoundedCornerShape(26.dp),
-            border = BorderStroke(1.dp, palette.outline)
+            border = BorderStroke(1.dp, palette.outline),
+            modifier = Modifier
+                .padding(20.dp)
+                .widthIn(max = 420.dp)
+                .fillMaxWidth()
         ) {
             Column(
                 modifier = Modifier
@@ -799,12 +833,16 @@ private fun OutOfHeartsDialog(
                     tint = palette.danger,
                     modifier = Modifier.size(40.dp)
                 )
-                Text("Out of Hearts", style = MaterialTheme.typography.headlineSmall, color = palette.onBackground)
+                Text(
+                    text = stringResource(R.string.out_of_hearts_title),
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = palette.onBackground
+                )
                 Text(
                     text = if (isDaily) {
-                        "Freeze your daily run and continue right here or start fresh."
+                        stringResource(R.string.out_of_hearts_daily_body)
                     } else {
-                        "Revive right where you left off or retry."
+                        stringResource(R.string.out_of_hearts_body)
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = palette.onMuted,
@@ -826,7 +864,7 @@ private fun OutOfHeartsDialog(
                     ) {
                         Icon(Icons.Rounded.OndemandVideo, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.size(8.dp))
-                        Text(if (isDaily) "Watch video • Save Streak (+2 Hearts)" else "Watch short video • +2 Hearts")
+                        Text(stringResource(R.string.revive_ad_label))
                     }
                 }
 
@@ -839,7 +877,7 @@ private fun OutOfHeartsDialog(
                     ) {
                         Icon(Icons.Rounded.FastForward, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.size(8.dp))
-                        Text("Watch short video • Skip Level")
+                        Text(stringResource(R.string.skip_level_ad_label))
                     }
                 }
 
@@ -849,7 +887,13 @@ private fun OutOfHeartsDialog(
                         .fillMaxWidth()
                         .testTag("retry_level_button")
                 ) {
-                    Text(if (isDaily) "Retry Daily Puzzle" else "Retry Level")
+                    Text(
+                        text = if (isDaily) {
+                            stringResource(R.string.retry_daily_label)
+                        } else {
+                            stringResource(R.string.retry_level_label)
+                        }
+                    )
                 }
 
                 TextButton(
@@ -871,11 +915,18 @@ private fun RewardedOfferDialog(
     onDismiss: () -> Unit
 ) {
     val palette = LocalSlipPathPalette.current
-    Dialog(onDismissRequest = onDismiss) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
         Surface(
             color = palette.surface,
             shape = RoundedCornerShape(24.dp),
-            border = BorderStroke(1.dp, palette.outline)
+            border = BorderStroke(1.dp, palette.outline),
+            modifier = Modifier
+                .padding(20.dp)
+                .widthIn(max = 420.dp)
+                .fillMaxWidth()
         ) {
             Column(
                 modifier = Modifier

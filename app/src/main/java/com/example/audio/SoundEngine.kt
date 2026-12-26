@@ -9,11 +9,13 @@ import android.view.View
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.PI
 import kotlin.math.exp
 import kotlin.math.sin
@@ -22,6 +24,7 @@ class SoundEngine(context: Context) {
 
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val loadedIds: MutableSet<Int> = ConcurrentHashMap.newKeySet()
 
     private val soundPool: SoundPool = SoundPool.Builder()
         .setMaxStreams(8)
@@ -32,6 +35,11 @@ class SoundEngine(context: Context) {
                 .build()
         )
         .build()
+        .apply {
+            setOnLoadCompleteListener { _, sampleId, status ->
+                if (status == 0) loadedIds.add(sampleId)
+            }
+        }
 
     @Volatile private var clearId = 0
     @Volatile private var blockedId = 0
@@ -39,7 +47,6 @@ class SoundEngine(context: Context) {
     @Volatile private var warpId = 0
     @Volatile private var victoryId = 0
     @Volatile private var tapId = 0
-    @Volatile private var ready = false
 
     @Volatile var soundEnabled: Boolean = true
     @Volatile var hapticsEnabled: Boolean = true
@@ -51,13 +58,12 @@ class SoundEngine(context: Context) {
     private fun generateAndLoadSounds() {
         runCatching {
             val cacheFolder = File(appContext.cacheDir, "slippath_sfx").apply { mkdirs() }
-            clearId = loadWav(cacheFolder, "clear_pop.wav", synthesizeClearPop())
+            clearId = loadWav(cacheFolder, "clear_pop_v2.wav", synthesizeClearPop())
             blockedId = loadWav(cacheFolder, "blocked_thud.wav", synthesizeBlockedThud())
             iceId = loadWav(cacheFolder, "ice_melt.wav", synthesizeIceMelt())
             warpId = loadWav(cacheFolder, "warp_chime.wav", synthesizeWarpChime())
             victoryId = loadWav(cacheFolder, "victory.wav", synthesizeVictoryChord())
             tapId = loadWav(cacheFolder, "ui_tap.wav", synthesizeTap())
-            ready = true
         }
     }
 
@@ -69,30 +75,28 @@ class SoundEngine(context: Context) {
         return soundPool.load(file.absolutePath, 1)
     }
 
-    fun playClear(pitchRate: Float, view: View? = null) {
-        if (soundEnabled && ready && clearId != 0) {
-            soundPool.play(clearId, 0.85f, 0.85f, 1, 0, pitchRate.coerceIn(0.5f, 2.0f))
+    private fun playIfLoaded(id: Int, vol: Float, priority: Int, rate: Float = 1.0f) {
+        if (soundEnabled && id != 0 && id in loadedIds) {
+            soundPool.play(id, vol, vol, priority, 0, rate.coerceIn(0.5f, 2.0f))
         }
+    }
+
+    fun playClear(pitchRate: Float, view: View? = null) {
+        playIfLoaded(clearId, 0.85f, 1, pitchRate)
         performLightHaptic(view)
     }
 
     fun playWarp(view: View? = null) {
-        if (soundEnabled && ready && warpId != 0) {
-            soundPool.play(warpId, 0.72f, 0.72f, 1, 0, 1.0f)
-        }
+        playIfLoaded(warpId, 0.72f, 1, 1.0f)
         performLightHaptic(view)
     }
 
     fun playIceMelt() {
-        if (soundEnabled && ready && iceId != 0) {
-            soundPool.play(iceId, 0.65f, 0.65f, 1, 0, 1.05f)
-        }
+        playIfLoaded(iceId, 0.65f, 1, 1.05f)
     }
 
     fun playBlocked(view: View? = null) {
-        if (soundEnabled && ready && blockedId != 0) {
-            soundPool.play(blockedId, 0.80f, 0.80f, 1, 0, 1.0f)
-        }
+        playIfLoaded(blockedId, 0.80f, 1, 1.0f)
         if (hapticsEnabled && view != null) {
             val constant = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 HapticFeedbackConstants.REJECT
@@ -104,9 +108,7 @@ class SoundEngine(context: Context) {
     }
 
     fun playVictory(view: View? = null) {
-        if (soundEnabled && ready && victoryId != 0) {
-            soundPool.play(victoryId, 0.90f, 0.90f, 2, 0, 1.0f)
-        }
+        playIfLoaded(victoryId, 0.90f, 2, 1.0f)
         if (hapticsEnabled && view != null) {
             val constant = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 HapticFeedbackConstants.CONFIRM
@@ -118,9 +120,7 @@ class SoundEngine(context: Context) {
     }
 
     fun playTap(view: View? = null) {
-        if (soundEnabled && ready && tapId != 0) {
-            soundPool.play(tapId, 0.40f, 0.40f, 0, 0, 1.0f)
-        }
+        playIfLoaded(tapId, 0.40f, 0, 1.0f)
         performLightHaptic(view)
     }
 
@@ -130,6 +130,8 @@ class SoundEngine(context: Context) {
     }
 
     fun release() {
+        scope.cancel()
+        loadedIds.clear()
         soundPool.release()
     }
 
@@ -138,12 +140,14 @@ class SoundEngine(context: Context) {
     private fun synthesizeClearPop(): ByteArray {
         val duration = 0.16
         val samples = ShortArray((sampleRate * duration).toInt())
+        var phase = 0.0
         for (i in samples.indices) {
             val t = i.toDouble() / sampleRate
             val env = (1.0 - exp(-t * 180.0)) * exp(-t * 18.0)
-            val freq = 523.25 + 65.0 * (1.0 - exp(-t * 35.0)) // C5 subtle upward lift
-            val tone = 0.72 * sin(2.0 * PI * freq * t) +
-                0.22 * sin(2.0 * PI * (freq * 2.0) * t) * exp(-t * 28.0)
+            val freq = 523.25 + 65.0 * (1.0 - exp(-t * 35.0)) // C5 subtle upward marimba lift
+            phase += 2.0 * PI * freq / sampleRate
+            val tone = 0.72 * sin(phase) +
+                0.22 * sin(phase * 2.0) * exp(-t * 28.0)
             samples[i] = (tone * env * 22000.0).toInt().coerceIn(-32767, 32767).toShort()
         }
         return wrapWav(samples)

@@ -1,5 +1,8 @@
 package com.example.ui.components
 
+import android.animation.ValueAnimator
+import android.os.Build
+import android.provider.Settings
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -15,10 +18,12 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.platform.LocalContext
 import com.example.ui.theme.LocalSlipPathPalette
 import kotlin.math.PI
 import kotlin.math.cos
@@ -38,18 +43,83 @@ private data class AmbientMote(
 )
 
 /**
- * Shared living atmospheric backdrop that breathes smoothly behind Home & Gameplay.
- * Adapts hues and luminance automatically when switching themes.
+ * Shared atmospheric backdrop.
+ * - On Home (`animate = true`), gently drifts glowing orbs and motes (respecting system Remove Animations).
+ * - During active Gameplay (`animate = false`), draws a cached static radial glow to eliminate continuous GPU overdraw.
  */
 @Composable
 fun AmbientBackdrop(
     modifier: Modifier = Modifier,
     intensity: Float = 1f,
+    animate: Boolean = true,
     content: @Composable () -> Unit
 ) {
     val palette = LocalSlipPathPalette.current
-    val transition = rememberInfiniteTransition(label = "ambient_backdrop")
+    val context = LocalContext.current
 
+    val animationsEnabled = remember(context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            ValueAnimator.areAnimatorsEnabled()
+        } else {
+            runCatching {
+                Settings.Global.getFloat(
+                    context.contentResolver,
+                    Settings.Global.ANIMATOR_DURATION_SCALE,
+                    1f
+                ) > 0f
+            }.getOrDefault(true)
+        }
+    }
+
+    val shouldAnimate = animate && animationsEnabled
+
+    if (!shouldAnimate) {
+        val orbAlphaPrimary = (if (palette.isDark) 0.16f else 0.10f) * intensity
+        val orbAlphaSecondary = (if (palette.isDark) 0.12f else 0.08f) * intensity
+        val orbAlphaTertiary = (if (palette.isDark) 0.08f else 0.06f) * intensity
+
+        Box(
+            modifier = modifier
+                .fillMaxSize()
+                .background(palette.background)
+                .drawWithCache {
+                    val w = size.width
+                    val h = size.height
+                    val minDim = size.minDimension
+                    val c1 = Offset(w * 0.36f, h * 0.22f)
+                    val r1 = minDim * 0.85f
+                    val b1 = Brush.radialGradient(
+                        colors = listOf(palette.primary.copy(alpha = orbAlphaPrimary), Color.Transparent),
+                        center = c1,
+                        radius = r1
+                    )
+                    val c2 = Offset(w * 0.72f, h * 0.74f)
+                    val r2 = minDim * 0.78f
+                    val b2 = Brush.radialGradient(
+                        colors = listOf(palette.arrowRight.copy(alpha = orbAlphaSecondary), Color.Transparent),
+                        center = c2,
+                        radius = r2
+                    )
+                    val c3 = Offset(w * 0.18f, h * 0.62f)
+                    val r3 = minDim * 0.60f
+                    val b3 = Brush.radialGradient(
+                        colors = listOf(palette.portalA.copy(alpha = orbAlphaTertiary), Color.Transparent),
+                        center = c3,
+                        radius = r3
+                    )
+                    onDrawBehind {
+                        drawCircle(brush = b1, center = c1, radius = r1)
+                        drawCircle(brush = b2, center = c2, radius = r2)
+                        drawCircle(brush = b3, center = c3, radius = r3)
+                    }
+                }
+        ) {
+            content()
+        }
+        return
+    }
+
+    val transition = rememberInfiniteTransition(label = "ambient_backdrop")
     val driftPhase by transition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
@@ -94,7 +164,6 @@ fun AmbientBackdrop(
             val orbAlphaSecondary = (if (palette.isDark) 0.14f else 0.09f) * intensity
             val orbAlphaTertiary = (if (palette.isDark) 0.10f else 0.07f) * intensity
 
-            // Primary drifting ambient orb (upper-left to upper-right breathing arc)
             val orb1Center = Offset(
                 x = w * (0.36f + 0.18f * cos(angle)),
                 y = h * (0.24f + 0.06f * sin(angle))
@@ -110,7 +179,6 @@ fun AmbientBackdrop(
                 radius = orb1Radius
             )
 
-            // Secondary drifting accent orb (lower-right complementary glow)
             val orb2Center = Offset(
                 x = w * (0.72f - 0.16f * sin(angle * 0.9f)),
                 y = h * (0.72f + 0.08f * cos(angle))
@@ -126,7 +194,6 @@ fun AmbientBackdrop(
                 radius = orb2Radius
             )
 
-            // Soft tertiary warmth orb near center-left
             val orb3Center = Offset(
                 x = w * (0.18f + 0.10f * sin(angle + 1.4f)),
                 y = h * (0.62f - 0.09f * cos(angle + 0.6f))
@@ -142,7 +209,6 @@ fun AmbientBackdrop(
                 radius = orb3Radius
             )
 
-            // Slowly floating translucent motes & subtle diamond glints
             val densityScale = density
             for (mote in motes) {
                 val rawY = (mote.yOffset - driftPhase * mote.speed) % 1f
@@ -150,7 +216,6 @@ fun AmbientBackdrop(
                 val xFrac = mote.xFrac + sin(angle * mote.swayFreq + mote.yOffset * 12f) * mote.swayAmp
                 val center = Offset(xFrac * w, yFrac * h)
 
-                // Softly fade near top and bottom viewport edges
                 val edgeFade = when {
                     yFrac < 0.12f -> yFrac / 0.12f
                     yFrac > 0.88f -> (1f - yFrac) / 0.12f
