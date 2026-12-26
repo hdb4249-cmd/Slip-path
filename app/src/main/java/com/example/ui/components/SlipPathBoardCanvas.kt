@@ -1,0 +1,868 @@
+package com.example.ui.components
+
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.sp
+import com.example.domain.CellPos
+import com.example.domain.Direction
+import com.example.domain.PortalEndpoint
+import com.example.domain.PortalPair
+import com.example.domain.RaySegment
+import com.example.domain.RayTraceResult
+import com.example.domain.RayTracer
+import com.example.domain.Tile
+import com.example.ui.theme.DisplayFontFamily
+import com.example.ui.theme.LocalSlipPathPalette
+import com.example.ui.theme.SlipPathPalette
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.sin
+
+@Immutable
+data class FlyingTileAnim(
+    val tile: Tile,
+    val segments: List<RaySegment>,
+    val startNanos: Long,
+    val durationNanos: Long = 380_000_000L
+)
+
+@Immutable
+data class BlockedNudgeAnim(
+    val tileId: Int,
+    val direction: Direction,
+    val startNanos: Long,
+    val durationNanos: Long = 290_000_000L
+)
+
+@Immutable
+data class BlockedRayAnim(
+    val segments: List<RaySegment>,
+    val startNanos: Long,
+    val durationNanos: Long = 300_000_000L
+)
+
+@Immutable
+data class ParticleBurst(
+    val originRow: Float,
+    val originCol: Float,
+    val color: Color,
+    val startNanos: Long,
+    val seed: Int,
+    val durationNanos: Long = 480_000_000L
+)
+
+@Immutable
+data class FlashPulse(
+    val cell: CellPos,
+    val color: Color,
+    val startNanos: Long,
+    val durationNanos: Long = 420_000_000L
+)
+
+@Immutable
+data class FloatingTextPopup(
+    val id: Int,
+    val originRow: Float,
+    val originCol: Float,
+    val text: String,
+    val color: Color,
+    val startNanos: Long,
+    val isCombo: Boolean = false,
+    val durationNanos: Long = 860_000_000L
+)
+
+@Immutable
+private data class HoldPreviewState(
+    val groupIds: Set<Int>,
+    val primaryTileId: Int,
+    val eval: Map<Int, RayTraceResult>,
+    val isFrozen: Boolean,
+    val cancelled: Boolean
+)
+
+@Composable
+fun SlipPathBoardCanvas(
+    size: Int,
+    maskCells: Set<CellPos>,
+    tiles: List<Tile>,
+    portals: List<PortalPair>,
+    hintTileIds: Set<Int>,
+    onboardingTileId: Int?,
+    colorBlindCues: Boolean,
+    flyingAnims: List<FlyingTileAnim>,
+    nudgeAnims: List<BlockedNudgeAnim>,
+    blockedRays: List<BlockedRayAnim>,
+    particles: List<ParticleBurst>,
+    flashes: List<FlashPulse>,
+    popups: List<FloatingTextPopup>,
+    onTileTapped: (Tile) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalSlipPathPalette.current
+    val textMeasurer = rememberTextMeasurer()
+
+    var holdPreview by remember(size, tiles, portals) { mutableStateOf<HoldPreviewState?>(null) }
+
+    val hasActiveAnims = flyingAnims.isNotEmpty() ||
+        nudgeAnims.isNotEmpty() ||
+        blockedRays.isNotEmpty() ||
+        particles.isNotEmpty() ||
+        flashes.isNotEmpty() ||
+        popups.isNotEmpty() ||
+        holdPreview != null
+
+    var frameNanos by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(hasActiveAnims) {
+        if (hasActiveAnims) {
+            while (true) {
+                withFrameNanos { frameNanos = it }
+            }
+        }
+    }
+
+    val pulseTransition = rememberInfiniteTransition(label = "ring_pulse")
+    val pulse by pulseTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(1150, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "pulse_t"
+    )
+
+    // Pre-allocated Path & PathEffect outside draw loop for smooth 120 fps rendering
+    val arrowPath = remember { Path() }
+    val dashEffect = remember { PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f) }
+
+    val popupStyle = remember {
+        TextStyle(
+            fontFamily = DisplayFontFamily,
+            fontSize = 18.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 0.2.sp
+        )
+    }
+    val comboPopupStyle = remember {
+        TextStyle(
+            fontFamily = DisplayFontFamily,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 0.8.sp
+        )
+    }
+
+    val portalMap = remember(portals) { RayTracer.buildPortalMap(portals) }
+
+    Canvas(
+        modifier = modifier
+            .aspectRatio(1f)
+            .fillMaxSize()
+            .semantics {
+                contentDescription = "Puzzle board, ${size} by ${size}, ${tiles.size} arrows remaining"
+            }
+            .pointerInput(size, tiles, portalMap) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val minSide = minOf(this.size.width, this.size.height).toFloat()
+                    val outerPad = minSide * 0.06f
+                    val gridSide = minSide - outerPad * 2f
+                    val cellPx = gridSide / size
+                    val originX = (this.size.width - minSide) / 2f + outerPad
+                    val originY = (this.size.height - minSide) / 2f + outerPad
+
+                    val col = ((down.position.x - originX) / cellPx).toInt()
+                    val row = ((down.position.y - originY) / cellPx).toInt()
+                    val tapped = if (row in 0 until size && col in 0 until size) {
+                        tiles.firstOrNull { it.row == row && it.col == col }
+                    } else null
+
+                    if (tapped == null) return@awaitEachGesture
+
+                    val group = RayTracer.getTileGroup(tapped, tiles)
+                    val eval = RayTracer.evaluateGroup(size, group, tiles, portalMap)
+                    val isFrozen = group.any { it.isFrozen }
+                    val tileCenterX = originX + (tapped.col + 0.5f) * cellPx
+                    val tileCenterY = originY + (tapped.row + 0.5f) * cellPx
+                    val cancelRadius = cellPx * 0.72f
+
+                    var cancelled = false
+                    holdPreview = HoldPreviewState(
+                        groupIds = group.map { it.id }.toSet(),
+                        primaryTileId = tapped.id,
+                        eval = eval,
+                        isFrozen = isFrozen,
+                        cancelled = false
+                    )
+
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Main)
+                        val change = event.changes.firstOrNull { it.id == down.id }
+                        if (change == null || !change.pressed) {
+                            break
+                        }
+                        val dist = hypot(change.position.x - tileCenterX, change.position.y - tileCenterY)
+                        val shouldCancel = dist > cancelRadius
+                        if (shouldCancel != cancelled) {
+                            cancelled = shouldCancel
+                            holdPreview = holdPreview?.copy(cancelled = shouldCancel)
+                        }
+                    }
+
+                    holdPreview = null
+                    if (!cancelled) {
+                        onTileTapped(tapped)
+                    }
+                }
+            }
+    ) {
+        val boardSide = minOf(this.size.width, this.size.height)
+        val outerPad = boardSide * 0.06f
+        val originX = (this.size.width - boardSide) / 2f + outerPad
+        val originY = (this.size.height - boardSide) / 2f + outerPad
+        val gridSide = boardSide - outerPad * 2f
+        val cellPx = gridSide / size
+        val cellGap = cellPx * 0.08f
+        val cellInner = cellPx - cellGap * 2f
+        val cellCorner = CornerRadius(cellInner * 0.25f, cellInner * 0.25f)
+
+        // 1. Subtle recessed milled board tray sockets
+        for (cell in maskCells) {
+            val left = originX + cell.col * cellPx + cellGap
+            val top = originY + cell.row * cellPx + cellGap
+
+            // Ambient soft glow under socket edges on dark palettes
+            drawRoundRect(
+                color = palette.surface.copy(alpha = if (palette.isDark) 0.92f else 0.96f),
+                topLeft = Offset(left, top),
+                size = Size(cellInner, cellInner),
+                cornerRadius = cellCorner
+            )
+            // Subtle inner recessed top shadow band
+            drawRoundRect(
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        Color.Black.copy(alpha = if (palette.isDark) 0.24f else 0.08f),
+                        Color.Transparent
+                    ),
+                    startY = top,
+                    endY = top + cellInner * 0.45f
+                ),
+                topLeft = Offset(left, top),
+                size = Size(cellInner, cellInner),
+                cornerRadius = cellCorner
+            )
+            drawRoundRect(
+                color = palette.outline.copy(alpha = if (palette.isDark) 0.62f else 0.70f),
+                topLeft = Offset(left, top),
+                size = Size(cellInner, cellInner),
+                cornerRadius = cellCorner,
+                style = Stroke(width = 1.5f)
+            )
+        }
+
+        // 2. Linked twin subtle dashed tether lines underneath active tiles
+        val twinGroups = tiles.filter { it.linkGroupId != null }.groupBy { it.linkGroupId }
+        for ((_, group) in twinGroups) {
+            if (group.size >= 2) {
+                val p1 = Offset(
+                    originX + (group[0].col + 0.5f) * cellPx,
+                    originY + (group[0].row + 0.5f) * cellPx
+                )
+                val p2 = Offset(
+                    originX + (group[1].col + 0.5f) * cellPx,
+                    originY + (group[1].row + 0.5f) * cellPx
+                )
+                drawLine(
+                    color = palette.primary.copy(alpha = 0.42f),
+                    start = p1,
+                    end = p2,
+                    strokeWidth = cellPx * 0.065f,
+                    cap = StrokeCap.Round,
+                    pathEffect = dashEffect
+                )
+            }
+        }
+
+        // 3. Portal gates on outer cell borders with layered aura glow
+        for (pair in portals) {
+            drawPortalGate(pair.a, palette.portalA, originX, originY, cellPx, pulse)
+            drawPortalGate(pair.b, palette.portalB, originX, originY, cellPx, pulse)
+        }
+
+        val now = if (frameNanos == 0L) System.nanoTime() else frameNanos
+
+        // 4. Press-and-hold animated ray sightline preview (clear accent vs amber blocked!)
+        val activeHold = holdPreview
+        if (activeHold != null && !activeHold.cancelled) {
+            val allGroupClear = !activeHold.isFrozen && activeHold.eval.values.all { it.isClear }
+            val previewEffect = PathEffect.dashPathEffect(
+                floatArrayOf(cellPx * 0.22f, cellPx * 0.16f),
+                phase = -pulse * cellPx * 0.76f
+            )
+            for ((tileId, ray) in activeHold.eval) {
+                val tile = tiles.firstOrNull { it.id == tileId } ?: continue
+                val rayColor = when {
+                    activeHold.isFrozen -> palette.iceTint
+                    allGroupClear && ray.isClear -> palette.colorFor(tile.direction)
+                    else -> palette.warning
+                }
+                for (seg in ray.segments) {
+                    val start = Offset(
+                        originX + (seg.fromCol + 0.5f) * cellPx,
+                        originY + (seg.fromRow + 0.5f) * cellPx
+                    )
+                    val end = Offset(
+                        originX + (seg.toCol + 0.5f) * cellPx,
+                        originY + (seg.toRow + 0.5f) * cellPx
+                    )
+                    // Soft glow under sightline
+                    drawLine(
+                        color = rayColor.copy(alpha = 0.22f),
+                        start = start,
+                        end = end,
+                        strokeWidth = cellPx * 0.24f,
+                        cap = StrokeCap.Round
+                    )
+                    // Marching dashed directional ray
+                    drawLine(
+                        color = rayColor.copy(alpha = 0.90f),
+                        start = start,
+                        end = end,
+                        strokeWidth = cellPx * 0.09f,
+                        cap = StrokeCap.Round,
+                        pathEffect = previewEffect
+                    )
+                }
+                // Highlight blocker cell ring if blocked
+                val blocker = ray.blockerPos
+                if (!allGroupClear && blocker != null) {
+                    val bx = originX + (blocker.col + 0.5f) * cellPx
+                    val by = originY + (blocker.row + 0.5f) * cellPx
+                    drawRoundRect(
+                        color = palette.warning.copy(alpha = 0.85f),
+                        topLeft = Offset(bx - cellInner * 0.54f, by - cellInner * 0.54f),
+                        size = Size(cellInner * 1.08f, cellInner * 1.08f),
+                        cornerRadius = CornerRadius(cellInner * 0.28f),
+                        style = Stroke(width = cellPx * 0.07f)
+                    )
+                }
+            }
+        }
+
+        // 5. Brief blocked amber sightline showing players what blocked a tap
+        for (ray in blockedRays) {
+            val t = ((now - ray.startNanos).toFloat() / ray.durationNanos).coerceIn(0f, 1f)
+            if (t >= 1f) continue
+            val rayAlpha = (1f - t) * 0.78f
+            for (seg in ray.segments) {
+                val start = Offset(
+                    originX + (seg.fromCol + 0.5f) * cellPx,
+                    originY + (seg.fromRow + 0.5f) * cellPx
+                )
+                val end = Offset(
+                    originX + (seg.toCol + 0.5f) * cellPx,
+                    originY + (seg.toRow + 0.5f) * cellPx
+                )
+                drawLine(
+                    color = palette.warning.copy(alpha = rayAlpha),
+                    start = start,
+                    end = end,
+                    strokeWidth = cellPx * 0.11f,
+                    cap = StrokeCap.Round
+                )
+            }
+        }
+
+        // 6. Static + nudging + pressed layered 3D tactile arrow keycaps
+        for (tile in tiles) {
+            var offsetX = 0f
+            var offsetY = 0f
+            var amberPulse = 0f
+
+            for (nudge in nudgeAnims) {
+                if (nudge.tileId == tile.id) {
+                    val t = ((now - nudge.startNanos).toFloat() / nudge.durationNanos).coerceIn(0f, 1f)
+                    if (t < 1f) {
+                        val bounce = sin(t * PI).toFloat()
+                        offsetX += nudge.direction.dc * cellPx * 0.24f * bounce
+                        offsetY += nudge.direction.dr * cellPx * 0.24f * bounce
+                        amberPulse = maxOf(amberPulse, bounce)
+                    }
+                }
+            }
+
+            val isPressed = activeHold != null && !activeHold.cancelled && tile.id in activeHold.groupIds
+            val pressShiftY = if (isPressed) cellInner * 0.06f else 0f
+            val pressScale = if (isPressed) 0.945f else 1f
+
+            val cx = originX + (tile.col + 0.5f) * cellPx + offsetX
+            val cy = originY + (tile.row + 0.5f) * cellPx + offsetY + pressShiftY
+
+            val isHinted = tile.id in hintTileIds
+            val isOnboard = tile.id == onboardingTileId
+            if (isHinted || isOnboard) {
+                val ringColor = if (isHinted) palette.warning else palette.primary
+                val expand = 1f + pulse * 0.22f
+                drawRoundRect(
+                    color = ringColor.copy(alpha = (1f - pulse) * 0.78f),
+                    topLeft = Offset(cx - cellInner * 0.5f * expand, cy - cellInner * 0.5f * expand),
+                    size = Size(cellInner * expand, cellInner * expand),
+                    cornerRadius = CornerRadius(cellInner * 0.28f * expand),
+                    style = Stroke(width = cellPx * 0.065f)
+                )
+            }
+
+            drawArrowTile3D(
+                tile = tile,
+                center = Offset(cx, cy),
+                tileSize = cellInner * pressScale,
+                palette = palette,
+                colorBlindCues = colorBlindCues,
+                amberPulse = amberPulse,
+                isHighlighted = isHinted || isPressed,
+                isPressed = isPressed,
+                arrowPath = arrowPath
+            )
+        }
+
+        // 7. Flying escape animations with motion trails
+        for (anim in flyingAnims) {
+            val tRaw = ((now - anim.startNanos).toFloat() / anim.durationNanos).coerceIn(0f, 1f)
+            if (tRaw >= 1f) continue
+            val t = tRaw * tRaw * (3f - 2f * tRaw)
+            val pos = interpolateSegments(anim.segments, t) ?: continue
+            val cx = originX + (pos.x + 0.5f) * cellPx
+            val cy = originY + (pos.y + 0.5f) * cellPx
+
+            val tailPos = interpolateSegments(anim.segments, (t - 0.16f).coerceAtLeast(0f))
+            if (tailPos != null) {
+                val tailX = originX + (tailPos.x + 0.5f) * cellPx
+                val tailY = originY + (tailPos.y + 0.5f) * cellPx
+                drawLine(
+                    brush = Brush.linearGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            palette.colorFor(anim.tile.direction).copy(alpha = (1f - tRaw) * 0.65f)
+                        ),
+                        start = Offset(tailX, tailY),
+                        end = Offset(cx, cy)
+                    ),
+                    start = Offset(tailX, tailY),
+                    end = Offset(cx, cy),
+                    strokeWidth = cellInner * 0.48f,
+                    cap = StrokeCap.Round
+                )
+            }
+
+            drawArrowTile3D(
+                tile = anim.tile,
+                center = Offset(cx, cy),
+                tileSize = cellInner * (1f - tRaw * 0.12f),
+                palette = palette,
+                colorBlindCues = colorBlindCues,
+                amberPulse = 0f,
+                isHighlighted = false,
+                isPressed = false,
+                arrowPath = arrowPath,
+                alpha = (1f - (tRaw * tRaw * 0.85f)).coerceIn(0f, 1f)
+            )
+        }
+
+        // 8. Flash pulses (ice melt / blocker ring)
+        for (flash in flashes) {
+            val t = ((now - flash.startNanos).toFloat() / flash.durationNanos).coerceIn(0f, 1f)
+            if (t >= 1f) continue
+            val cx = originX + (flash.cell.col + 0.5f) * cellPx
+            val cy = originY + (flash.cell.row + 0.5f) * cellPx
+            drawCircle(
+                color = flash.color.copy(alpha = (1f - t) * 0.78f),
+                radius = cellPx * (0.28f + t * 0.45f),
+                center = Offset(cx, cy),
+                style = Stroke(width = cellPx * 0.075f * (1f - t * 0.5f))
+            )
+        }
+
+        // 9. Micro particle bursts
+        for (burst in particles) {
+            val t = ((now - burst.startNanos).toFloat() / burst.durationNanos).coerceIn(0f, 1f)
+            if (t >= 1f) continue
+            val ox = originX + (burst.originCol + 0.5f) * cellPx
+            val oy = originY + (burst.originRow + 0.5f) * cellPx
+            val count = 10
+            for (k in 0 until count) {
+                val angle = (k * (2.0 * PI / count)) + (burst.seed % 10) * 0.2
+                val dist = cellPx * (0.14f + 1.05f * t * (0.72f + (k % 3) * 0.18f))
+                val px = ox + cos(angle).toFloat() * dist
+                val py = oy + sin(angle).toFloat() * dist
+                drawCircle(
+                    color = burst.color.copy(alpha = (1f - t) * 0.88f),
+                    radius = cellPx * 0.072f * (1f - t * 0.65f),
+                    center = Offset(px, py)
+                )
+            }
+        }
+
+        // 10. Crisp floating score & combo popups
+        for (popup in popups) {
+            val t = ((now - popup.startNanos).toFloat() / popup.durationNanos).coerceIn(0f, 1f)
+            if (t >= 1f) continue
+            val easeOut = 1f - (1f - t) * (1f - t)
+            val popScale = if (t < 0.18f) {
+                0.70f + (t / 0.18f) * 0.42f
+            } else {
+                1.12f - ((t - 0.18f) / 0.82f) * 0.14f
+            }
+            val alpha = when {
+                t < 0.14f -> t / 0.14f
+                t > 0.65f -> (1f - t) / 0.35f
+                else -> 1f
+            }.coerceIn(0f, 1f)
+
+            val ox = originX + (popup.originCol + 0.5f) * cellPx
+            val oy = originY + (popup.originRow + 0.5f) * cellPx - cellPx * (0.20f + easeOut * 1.15f)
+            val style = (if (popup.isCombo) comboPopupStyle else popupStyle).copy(
+                color = popup.color.copy(alpha = alpha)
+            )
+            val shadowStyle = style.copy(
+                color = Color.Black.copy(alpha = (if (palette.isDark) 0.72f else 0.28f) * alpha)
+            )
+            val measured = textMeasurer.measure(text = popup.text, style = style)
+            val shadowMeasured = textMeasurer.measure(text = popup.text, style = shadowStyle)
+            val tx = ox - measured.size.width / 2f
+            val ty = oy - measured.size.height / 2f
+
+            withTransform({
+                scale(popScale, popScale, pivot = Offset(ox, oy))
+            }) {
+                drawText(textLayoutResult = shadowMeasured, topLeft = Offset(tx, ty + 2f))
+                drawText(textLayoutResult = measured, topLeft = Offset(tx, ty))
+            }
+        }
+    }
+}
+
+private fun interpolateSegments(segments: List<RaySegment>, progress: Float): Offset? {
+    if (segments.isEmpty()) return null
+    val lengths = FloatArray(segments.size)
+    var total = 0f
+    for (i in segments.indices) {
+        val s = segments[i]
+        val d = hypot(s.toCol - s.fromCol, s.toRow - s.fromRow).coerceAtLeast(0.001f)
+        lengths[i] = d
+        total += d
+    }
+    var target = progress.coerceIn(0f, 1f) * total
+    for (i in segments.indices) {
+        val s = segments[i]
+        val len = lengths[i]
+        if (target <= len || i == segments.lastIndex) {
+            val f = (target / len).coerceIn(0f, 1f)
+            return Offset(
+                x = s.fromCol + (s.toCol - s.fromCol) * f,
+                y = s.fromRow + (s.toRow - s.fromRow) * f
+            )
+        }
+        target -= len
+    }
+    val last = segments.last()
+    return Offset(last.toCol, last.toRow)
+}
+
+private fun DrawScope.drawPortalGate(
+    endpoint: PortalEndpoint,
+    color: Color,
+    originX: Float,
+    originY: Float,
+    cellPx: Float,
+    pulse: Float
+) {
+    val cx = originX + (endpoint.cell.col + 0.5f) * cellPx
+    val cy = originY + (endpoint.cell.row + 0.5f) * cellPx
+    val edge = cellPx * 0.5f
+    val span = cellPx * 0.34f
+    val strokeW = cellPx * 0.11f
+
+    val start: Offset
+    val end: Offset
+    val dotOffset: Offset
+    when (endpoint.side) {
+        Direction.UP -> {
+            start = Offset(cx - span, cy - edge)
+            end = Offset(cx + span, cy - edge)
+            dotOffset = Offset(cx, cy - edge - strokeW * 0.9f)
+        }
+        Direction.DOWN -> {
+            start = Offset(cx - span, cy + edge)
+            end = Offset(cx + span, cy + edge)
+            dotOffset = Offset(cx, cy + edge + strokeW * 0.9f)
+        }
+        Direction.LEFT -> {
+            start = Offset(cx - edge, cy - span)
+            end = Offset(cx - edge, cy + span)
+            dotOffset = Offset(cx - edge - strokeW * 0.9f, cy)
+        }
+        Direction.RIGHT -> {
+            start = Offset(cx + edge, cy - span)
+            end = Offset(cx + edge, cy + span)
+            dotOffset = Offset(cx + edge + strokeW * 0.9f, cy)
+        }
+    }
+
+    val glowAlpha = 0.25f + 0.16f * sin(pulse * 2f * PI).toFloat()
+    drawLine(color = color.copy(alpha = glowAlpha), start = start, end = end, strokeWidth = strokeW * 2.8f, cap = StrokeCap.Round)
+    drawLine(color = color, start = start, end = end, strokeWidth = strokeW, cap = StrokeCap.Round)
+    drawCircle(color = color.copy(alpha = glowAlpha + 0.2f), radius = strokeW * 1.1f, center = dotOffset)
+    drawCircle(color = color, radius = strokeW * 0.62f, center = dotOffset)
+}
+
+private fun DrawScope.drawArrowTile3D(
+    tile: Tile,
+    center: Offset,
+    tileSize: Float,
+    palette: SlipPathPalette,
+    colorBlindCues: Boolean,
+    amberPulse: Float,
+    isHighlighted: Boolean,
+    isPressed: Boolean,
+    arrowPath: Path,
+    alpha: Float = 1f
+) {
+    val half = tileSize * 0.5f
+    val topLeft = Offset(center.x - half, center.y - half)
+    val radius = CornerRadius(tileSize * 0.24f, tileSize * 0.24f)
+    val lipDepth = if (isPressed) tileSize * 0.035f else tileSize * 0.09f
+
+    val fillBase = palette.colorFor(tile.direction)
+    val tileColor = if (amberPulse > 0.01f) {
+        lerp(fillBase, palette.warning, amberPulse * 0.72f)
+    } else {
+        fillBase
+    }
+    val topColor = lerp(tileColor, Color.White, if (palette.isDark) 0.18f else 0.14f)
+    val bottomFaceColor = lerp(tileColor, Color.Black, if (palette.isDark) 0.08f else 0.06f)
+    val lipColor = lerp(tileColor, Color.Black, 0.34f)
+
+    // 1. Soft grounded contact shadow underneath keycap lip
+    drawRoundRect(
+        color = Color.Black.copy(alpha = (if (palette.isDark) 0.44f else 0.20f) * alpha),
+        topLeft = Offset(topLeft.x, topLeft.y + lipDepth + tileSize * 0.045f),
+        size = Size(tileSize, tileSize),
+        cornerRadius = radius
+    )
+
+    // 2. Layered 3D bottom keycap bevel lip
+    drawRoundRect(
+        color = lipColor.copy(alpha = alpha),
+        topLeft = Offset(topLeft.x, topLeft.y + lipDepth),
+        size = Size(tileSize, tileSize),
+        cornerRadius = radius
+    )
+
+    // 3. Top face with vertical lighting gradient sheen
+    drawRoundRect(
+        brush = Brush.verticalGradient(
+            colors = listOf(topColor.copy(alpha = alpha), bottomFaceColor.copy(alpha = alpha)),
+            startY = topLeft.y,
+            endY = topLeft.y + tileSize
+        ),
+        topLeft = topLeft,
+        size = Size(tileSize, tileSize),
+        cornerRadius = radius
+    )
+
+    // 4. Subtle diagonal specular glass sheen across upper-left corner
+    drawRoundRect(
+        brush = Brush.linearGradient(
+            colors = listOf(
+                Color.White.copy(alpha = 0.28f * alpha),
+                Color.Transparent
+            ),
+            start = topLeft,
+            end = Offset(topLeft.x + tileSize * 0.65f, topLeft.y + tileSize * 0.65f)
+        ),
+        topLeft = Offset(topLeft.x + tileSize * 0.05f, topLeft.y + tileSize * 0.05f),
+        size = Size(tileSize * 0.90f, tileSize * 0.44f),
+        cornerRadius = CornerRadius(tileSize * 0.20f, tileSize * 0.20f)
+    )
+
+    // 5. Crisp top-edge highlight rim
+    drawRoundRect(
+        color = Color.White.copy(alpha = (if (isHighlighted) 0.55f else 0.24f) * alpha),
+        topLeft = topLeft,
+        size = Size(tileSize, tileSize),
+        cornerRadius = radius,
+        style = Stroke(width = tileSize * 0.042f)
+    )
+
+    if (isHighlighted) {
+        drawRoundRect(
+            color = (if (isPressed) Color.White else palette.warning).copy(alpha = 0.88f * alpha),
+            topLeft = topLeft,
+            size = Size(tileSize, tileSize),
+            cornerRadius = radius,
+            style = Stroke(width = tileSize * 0.07f)
+        )
+    }
+
+    // 6. Crisp geometric arrow silhouette (readable even in grayscale)
+    arrowPath.reset()
+    val s = tileSize * 0.26f
+    val shaftW = tileSize * 0.095f
+    when (tile.direction) {
+        Direction.UP -> {
+            arrowPath.moveTo(center.x, center.y - s)
+            arrowPath.lineTo(center.x + s * 0.88f, center.y + s * 0.04f)
+            arrowPath.lineTo(center.x + shaftW, center.y + s * 0.04f)
+            arrowPath.lineTo(center.x + shaftW, center.y + s)
+            arrowPath.lineTo(center.x - shaftW, center.y + s)
+            arrowPath.lineTo(center.x - shaftW, center.y + s * 0.04f)
+            arrowPath.lineTo(center.x - s * 0.88f, center.y + s * 0.04f)
+            arrowPath.close()
+        }
+        Direction.DOWN -> {
+            arrowPath.moveTo(center.x, center.y + s)
+            arrowPath.lineTo(center.x + s * 0.88f, center.y - s * 0.04f)
+            arrowPath.lineTo(center.x + shaftW, center.y - s * 0.04f)
+            arrowPath.lineTo(center.x + shaftW, center.y - s)
+            arrowPath.lineTo(center.x - shaftW, center.y - s)
+            arrowPath.lineTo(center.x - shaftW, center.y - s * 0.04f)
+            arrowPath.lineTo(center.x - s * 0.88f, center.y - s * 0.04f)
+            arrowPath.close()
+        }
+        Direction.LEFT -> {
+            arrowPath.moveTo(center.x - s, center.y)
+            arrowPath.lineTo(center.x + s * 0.04f, center.y - s * 0.88f)
+            arrowPath.lineTo(center.x + s * 0.04f, center.y - shaftW)
+            arrowPath.lineTo(center.x + s, center.y - shaftW)
+            arrowPath.lineTo(center.x + s, center.y + shaftW)
+            arrowPath.lineTo(center.x + s * 0.04f, center.y + shaftW)
+            arrowPath.lineTo(center.x + s * 0.04f, center.y + s * 0.88f)
+            arrowPath.close()
+        }
+        Direction.RIGHT -> {
+            arrowPath.moveTo(center.x + s, center.y)
+            arrowPath.lineTo(center.x - s * 0.04f, center.y - s * 0.88f)
+            arrowPath.lineTo(center.x - s * 0.04f, center.y - shaftW)
+            arrowPath.lineTo(center.x - s, center.y - shaftW)
+            arrowPath.lineTo(center.x - s, center.y + shaftW)
+            arrowPath.lineTo(center.x - s * 0.04f, center.y + shaftW)
+            arrowPath.lineTo(center.x - s * 0.04f, center.y + s * 0.88f)
+            arrowPath.close()
+        }
+    }
+
+    drawPath(
+        path = arrowPath,
+        color = palette.tileInk.copy(alpha = alpha),
+        style = Stroke(
+            width = tileSize * 0.055f,
+            join = StrokeJoin.Round,
+            cap = StrokeCap.Round
+        )
+    )
+    drawPath(path = arrowPath, color = palette.tileInk.copy(alpha = alpha))
+
+    // Optional color-blind orientation pip near base edge
+    if (colorBlindCues) {
+        val pipOffset = when (tile.direction) {
+            Direction.UP -> Offset(center.x, center.y + half * 0.72f)
+            Direction.DOWN -> Offset(center.x, center.y - half * 0.72f)
+            Direction.LEFT -> Offset(center.x + half * 0.72f, center.y)
+            Direction.RIGHT -> Offset(center.x - half * 0.72f, center.y)
+        }
+        drawCircle(
+            color = palette.tileInk.copy(alpha = 0.55f * alpha),
+            radius = tileSize * 0.042f,
+            center = pipOffset
+        )
+    }
+
+    // Linked Twin badge (glowing dot ring in upper-right corner)
+    if (tile.linkGroupId != null) {
+        val bx = center.x + half * 0.62f
+        val by = center.y - half * 0.62f
+        drawCircle(
+            color = palette.background.copy(alpha = 0.90f * alpha),
+            radius = tileSize * 0.15f,
+            center = Offset(bx, by)
+        )
+        drawCircle(
+            color = Color.White.copy(alpha = alpha),
+            radius = tileSize * 0.09f,
+            center = Offset(bx, by)
+        )
+    }
+
+    // Ice-locked crystalline shell overlay
+    if (tile.isFrozen) {
+        drawRoundRect(
+            brush = Brush.linearGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = 0.52f * alpha),
+                    palette.iceTint.copy(alpha = 0.36f * alpha)
+                ),
+                start = topLeft,
+                end = Offset(topLeft.x + tileSize, topLeft.y + tileSize)
+            ),
+            topLeft = topLeft,
+            size = Size(tileSize, tileSize),
+            cornerRadius = radius
+        )
+        drawRoundRect(
+            color = Color.White.copy(alpha = 0.88f * alpha),
+            topLeft = topLeft,
+            size = Size(tileSize, tileSize),
+            cornerRadius = radius,
+            style = Stroke(width = tileSize * 0.075f)
+        )
+        drawLine(
+            color = Color.White.copy(alpha = 0.78f * alpha),
+            start = Offset(topLeft.x + tileSize * 0.16f, topLeft.y + tileSize * 0.42f),
+            end = Offset(topLeft.x + tileSize * 0.42f, topLeft.y + tileSize * 0.16f),
+            strokeWidth = tileSize * 0.06f,
+            cap = StrokeCap.Round
+        )
+    }
+}

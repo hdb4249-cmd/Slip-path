@@ -1,0 +1,911 @@
+package com.example.ui.screens
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Intent
+import android.view.View
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AcUnit
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.FastForward
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FavoriteBorder
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Lightbulb
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.MusicOff
+import androidx.compose.material.icons.rounded.OndemandVideo
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.StarOutline
+import androidx.compose.material.icons.automirrored.rounded.Undo
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import com.example.R
+import com.example.ads.AdManager
+import com.example.ads.BannerAdSlot
+import com.example.domain.GameMode
+import com.example.domain.RayTracer
+import com.example.domain.ScoringEngine
+import com.example.domain.Tile
+import com.example.ui.components.AmbientBackdrop
+import com.example.ui.components.DockActionButton
+import com.example.ui.components.HudIconBadgeButton
+import com.example.ui.components.SlipPathBoardCanvas
+import com.example.ui.theme.LocalSlipPathPalette
+import com.example.ui.viewmodel.ActiveLevelState
+import com.example.ui.viewmodel.GameplayOverlay
+import com.example.ui.viewmodel.SlipPathUiState
+
+@Composable
+fun GameplayScreen(
+    state: SlipPathUiState,
+    adManager: AdManager,
+    onGoHome: () -> Unit,
+    onToggleSound: () -> Unit,
+    onToggleMusic: () -> Unit,
+    onTileTap: (Tile, View) -> Unit,
+    onHint: (View) -> Unit,
+    onUndo: (View) -> Unit,
+    onShuffle: (View) -> Unit,
+    onShield: (View) -> Unit,
+    onRequestReset: () -> Unit,
+    onConfirmReset: () -> Unit,
+    onDismissOverlay: () -> Unit,
+    onNextLevel: () -> Unit,
+    onWatchAdHint: () -> Unit,
+    onWatchAdShield: () -> Unit,
+    onWatchAdRevive: () -> Unit,
+    onWatchAdSkip: () -> Unit,
+    onWatchAdDoubleCoins: () -> Unit,
+    onShareCopied: () -> Unit
+) {
+    val palette = LocalSlipPathPalette.current
+    val view = LocalView.current
+    val context = LocalContext.current
+    val active = state.activeLevel
+
+    AmbientBackdrop(intensity = 0.72f) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+        ) {
+            val isWideLandscape = maxWidth >= 720.dp && maxWidth > maxHeight
+
+            if (isWideLandscape && active != null && !state.isLoadingLevel) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 24.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(24.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    // Left: Centered large puzzle board
+                    Box(
+                        modifier = Modifier
+                            .weight(1.2f)
+                            .fillMaxHeight(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        BoardArea(
+                            state = state,
+                            active = active,
+                            onTileTap = { tile -> onTileTap(tile, view) }
+                        )
+                    }
+
+                    // Right: HUD & utility dock rail
+                    Column(
+                        modifier = Modifier
+                            .weight(0.8f)
+                            .widthIn(max = 320.dp)
+                            .fillMaxHeight(),
+                        verticalArrangement = Arrangement.SpaceBetween,
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        GameplayTopHud(
+                            state = state,
+                            active = active,
+                            onGoHome = onGoHome,
+                            onToggleSound = onToggleSound,
+                            onToggleMusic = onToggleMusic,
+                            onHint = { onHint(view) },
+                            onUndo = { onUndo(view) },
+                            onShuffle = { onShuffle(view) }
+                        )
+                        GameplayBottomDock(
+                            state = state,
+                            onHint = { onHint(view) },
+                            onShield = { onShield(view) },
+                            onRequestReset = onRequestReset
+                        )
+                    }
+                }
+            } else {
+                Column(
+                    modifier = Modifier.fillMaxSize(),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    GameplayTopHud(
+                        state = state,
+                        active = active,
+                        onGoHome = onGoHome,
+                        onToggleSound = onToggleSound,
+                        onToggleMusic = onToggleMusic,
+                        onHint = { onHint(view) },
+                        onUndo = { onUndo(view) },
+                        onShuffle = { onShuffle(view) },
+                        modifier = Modifier
+                            .widthIn(max = 620.dp)
+                            .padding(horizontal = 16.dp, vertical = 10.dp)
+                    )
+
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp, vertical = 6.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (state.isLoadingLevel || active == null) {
+                            CircularProgressIndicator(color = palette.primary)
+                        } else {
+                            BoardArea(
+                                state = state,
+                                active = active,
+                                onTileTap = { tile -> onTileTap(tile, view) }
+                            )
+                        }
+                    }
+
+                    if (active != null) {
+                        GameplayBottomDock(
+                            state = state,
+                            onHint = { onHint(view) },
+                            onShield = { onShield(view) },
+                            onRequestReset = onRequestReset,
+                            modifier = Modifier
+                                .widthIn(max = 520.dp)
+                                .padding(horizontal = 16.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // Hairline-separated Anchored Adaptive Banner
+        BannerAdSlot(adManager = adManager)
+        }
+    }
+
+    // Overlays & Dialogs (all wrapped in verticalScroll to prevent clipping)
+    when (state.overlay) {
+        GameplayOverlay.LEVEL_COMPLETE -> if (active != null) {
+            LevelCompleteDialog(
+                active = active,
+                onNext = onNextLevel,
+                onDoubleCoins = onWatchAdDoubleCoins,
+                onCopyShare = {
+                    val text = active.shareCardText ?: return@LevelCompleteDialog
+                    val cm = context.getSystemService(ClipboardManager::class.java)
+                    cm?.setPrimaryClip(ClipData.newPlainText("SlipPath Daily", text))
+                    onShareCopied()
+                },
+                onSystemShare = {
+                    val text = active.shareCardText ?: return@LevelCompleteDialog
+                    val intent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TEXT, text)
+                    }
+                    context.startActivity(Intent.createChooser(intent, "Share SlipPath result"))
+                }
+            )
+        }
+
+        GameplayOverlay.OUT_OF_HEARTS -> if (active != null) {
+            OutOfHeartsDialog(
+                canRevive = !active.revivedThisLevel,
+                canSkip = state.canSkipCurrentLevel,
+                isDaily = active.data.mode == GameMode.DAILY,
+                onReviveAd = onWatchAdRevive,
+                onSkipAd = onWatchAdSkip,
+                onRetry = onConfirmReset,
+                onHome = onGoHome
+            )
+        }
+
+        GameplayOverlay.REWARDED_PROMPT_HINT -> RewardedOfferDialog(
+            title = "Need a Hint?",
+            body = "Watch short video to reveal the next guaranteed-clear arrow.",
+            onWatch = onWatchAdHint,
+            onDismiss = onDismissOverlay
+        )
+
+        GameplayOverlay.REWARDED_PROMPT_SHIELD -> RewardedOfferDialog(
+            title = "Equip a Shield",
+            body = "Watch short video to block your next mistake and restore +1 heart if below max.",
+            onWatch = onWatchAdShield,
+            onDismiss = onDismissOverlay
+        )
+
+        GameplayOverlay.CONFIRM_RESET -> Dialog(onDismissRequest = onDismissOverlay) {
+            Surface(
+                color = palette.surface,
+                shape = RoundedCornerShape(24.dp),
+                border = BorderStroke(1.dp, palette.outline)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .verticalScroll(rememberScrollState())
+                        .padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "Restart level?",
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = palette.onBackground
+                    )
+                    Text(
+                        text = "Your current board progress will reset to the beginning.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = palette.onMuted,
+                        textAlign = TextAlign.Center
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(
+                            onClick = onDismissOverlay,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("cancel_reset_button")
+                        ) {
+                            Text(stringResource(R.string.action_cancel))
+                        }
+                        Button(
+                            onClick = onConfirmReset,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = palette.primary,
+                                contentColor = palette.onPrimary
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("confirm_reset_button")
+                        ) {
+                            Text(stringResource(R.string.action_restart))
+                        }
+                    }
+                }
+            }
+        }
+
+        GameplayOverlay.NONE -> Unit
+    }
+}
+
+@Composable
+private fun GameplayTopHud(
+    state: SlipPathUiState,
+    active: ActiveLevelState?,
+    onGoHome: () -> Unit,
+    onToggleSound: () -> Unit,
+    onToggleMusic: () -> Unit,
+    onHint: () -> Unit,
+    onUndo: () -> Unit,
+    onShuffle: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalSlipPathPalette.current
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            HudIconBadgeButton(
+                icon = Icons.Rounded.Home,
+                contentDescription = stringResource(R.string.action_home),
+                onClick = onGoHome,
+                modifier = Modifier.testTag("home_button")
+            )
+
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                val title = when (active?.data?.mode) {
+                    GameMode.DAILY -> "Daily #${active.data.displayNumber}"
+                    GameMode.ZEN -> "Zen ${active.data.displayNumber}"
+                    else -> "Level ${active?.data?.displayNumber ?: state.progress.currentClassicLevel}"
+                }
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = palette.onBackground
+                )
+                if (active != null) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = ScoringEngine.formatDuration(active.elapsedSeconds),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.onMuted
+                        )
+                        if (active.combo >= 2) {
+                            Text(
+                                text = "${active.combo}x COMBO",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.primary
+                            )
+                        }
+                    }
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                HudIconBadgeButton(
+                    icon = if (state.progress.musicEnabled) Icons.Rounded.MusicNote else Icons.Rounded.MusicOff,
+                    contentDescription = "Toggle background music",
+                    tint = if (state.progress.musicEnabled) palette.primary else palette.onMuted,
+                    onClick = onToggleMusic,
+                    modifier = Modifier.testTag("gameplay_music_toggle")
+                )
+                HudIconBadgeButton(
+                    icon = if (state.progress.soundEnabled) Icons.AutoMirrored.Rounded.VolumeUp else Icons.AutoMirrored.Rounded.VolumeOff,
+                    contentDescription = "Toggle sound",
+                    onClick = onToggleSound,
+                    modifier = Modifier.testTag("gameplay_sound_toggle")
+                )
+            }
+        }
+
+        if (active != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (active.data.mode == GameMode.ZEN) {
+                        Text(
+                            text = "ZEN • ∞ Hearts",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = palette.primary
+                        )
+                    } else {
+                        for (i in 0 until 3) {
+                            Icon(
+                                imageVector = if (i < active.heartsRemaining) {
+                                    Icons.Rounded.Favorite
+                                } else {
+                                    Icons.Rounded.FavoriteBorder
+                                },
+                                contentDescription = if (i < active.heartsRemaining) "Heart remaining" else "Heart lost",
+                                tint = if (i < active.heartsRemaining) palette.danger else palette.outline,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                        if (active.shieldsRemaining > 0) {
+                            Spacer(Modifier.size(6.dp))
+                            Icon(
+                                imageVector = Icons.Rounded.Shield,
+                                contentDescription = "Active shield",
+                                tint = palette.arrowRight,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Text(
+                                text = "${active.shieldsRemaining}",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = palette.arrowRight
+                            )
+                        }
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    HudIconBadgeButton(
+                        icon = Icons.Rounded.Lightbulb,
+                        contentDescription = stringResource(R.string.action_hint),
+                        badgeCount = state.progress.hints,
+                        tint = palette.warning,
+                        onClick = onHint,
+                        modifier = Modifier.testTag("hud_hint_button")
+                    )
+                    HudIconBadgeButton(
+                        icon = Icons.AutoMirrored.Rounded.Undo,
+                        contentDescription = stringResource(R.string.action_undo),
+                        badgeCount = active.undosLeft,
+                        enabled = active.undosLeft > 0 && active.undoStack.isNotEmpty(),
+                        onClick = onUndo,
+                        modifier = Modifier.testTag("undo_button")
+                    )
+                    HudIconBadgeButton(
+                        icon = Icons.Rounded.Shuffle,
+                        contentDescription = stringResource(R.string.action_shuffle),
+                        badgeCount = active.shufflesLeft,
+                        enabled = active.shufflesLeft > 0 && active.tiles.size > 1,
+                        onClick = onShuffle,
+                        modifier = Modifier.testTag("shuffle_button")
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BoardArea(
+    state: SlipPathUiState,
+    active: ActiveLevelState,
+    onTileTap: (Tile) -> Unit
+) {
+    val palette = LocalSlipPathPalette.current
+    val maskSet = remember(active.data.levelNumber, active.data.mode) {
+        active.data.maskSet
+    }
+    val onboardingStarterId = remember(active.data.levelNumber, active.data.mode, active.movesTaken) {
+        if (active.data.mode == GameMode.CLASSIC && active.data.levelNumber == 1 && active.movesTaken == 0) {
+            RayTracer.findNextHintTileId(active.data.size, active.tiles, active.data.portals)
+        } else null
+    }
+
+    Column(
+        modifier = Modifier.widthIn(max = 540.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        AnimatedVisibility(visible = onboardingStarterId != null) {
+            Surface(
+                color = palette.card,
+                shape = RoundedCornerShape(50),
+                border = BorderStroke(1.dp, palette.primary.copy(alpha = 0.55f)),
+                modifier = Modifier.padding(bottom = 10.dp)
+            ) {
+                Text(
+                    text = stringResource(R.string.onboarding_caption),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = palette.primary,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                )
+            }
+        }
+
+        val hasPortals = active.data.portals.isNotEmpty()
+        val hasTwins = remember(active.tiles) { active.tiles.any { it.linkGroupId != null } }
+        val hasIce = remember(active.tiles) { active.tiles.any { it.isFrozen } }
+        if (onboardingStarterId == null && (hasPortals || hasTwins || hasIce)) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(bottom = 8.dp)
+            ) {
+                if (hasPortals) TwistTag("Portals", palette.portalA)
+                if (hasTwins) TwistTag("Linked Twins", palette.onBackground)
+                if (hasIce) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.AcUnit,
+                            contentDescription = null,
+                            tint = palette.iceTint,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text("Ice", style = MaterialTheme.typography.labelSmall, color = palette.onMuted)
+                    }
+                }
+            }
+        }
+
+        SlipPathBoardCanvas(
+            size = active.data.size,
+            maskCells = maskSet,
+            tiles = active.tiles,
+            portals = active.data.portals,
+            hintTileIds = active.hintTileIds,
+            onboardingTileId = onboardingStarterId,
+            colorBlindCues = state.progress.colorBlindCuesEnabled,
+            flyingAnims = state.flyingAnims,
+            nudgeAnims = state.nudgeAnims,
+            blockedRays = state.blockedRays,
+            particles = state.particles,
+            flashes = state.flashes,
+            popups = state.popups,
+            onTileTapped = onTileTap,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("puzzle_board_canvas")
+        )
+    }
+}
+
+@Composable
+private fun GameplayBottomDock(
+    state: SlipPathUiState,
+    onHint: () -> Unit,
+    onShield: () -> Unit,
+    onRequestReset: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val palette = LocalSlipPathPalette.current
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        DockActionButton(
+            icon = Icons.Rounded.Lightbulb,
+            label = stringResource(R.string.action_hint),
+            subLabel = if (state.progress.hints > 0) "${state.progress.hints} left" else "Watch video",
+            accent = palette.warning,
+            onClick = onHint,
+            modifier = Modifier
+                .weight(1f)
+                .testTag("hint_button")
+        )
+        DockActionButton(
+            icon = Icons.Rounded.Shield,
+            label = stringResource(R.string.action_shield),
+            subLabel = if (state.progress.shields > 0) "${state.progress.shields} ready" else "+1 Heart/Ad",
+            accent = palette.arrowRight,
+            onClick = onShield,
+            modifier = Modifier
+                .weight(1f)
+                .testTag("shield_button")
+        )
+        DockActionButton(
+            icon = Icons.Rounded.Refresh,
+            label = stringResource(R.string.action_reset),
+            subLabel = "Restart",
+            accent = palette.onMuted,
+            onClick = onRequestReset,
+            modifier = Modifier
+                .weight(1f)
+                .testTag("reset_button")
+        )
+    }
+}
+
+@Composable
+private fun TwistTag(label: String, color: Color) {
+    val palette = LocalSlipPathPalette.current
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Box(
+            modifier = Modifier
+                .size(8.dp)
+                .background(color, RoundedCornerShape(50))
+        )
+        Text(text = label, style = MaterialTheme.typography.labelSmall, color = palette.onMuted)
+    }
+}
+
+@Composable
+private fun LevelCompleteDialog(
+    active: ActiveLevelState,
+    onNext: () -> Unit,
+    onDoubleCoins: () -> Unit,
+    onCopyShare: () -> Unit,
+    onSystemShare: () -> Unit
+) {
+    val palette = LocalSlipPathPalette.current
+    Dialog(onDismissRequest = {}) {
+        Surface(
+            color = palette.surface,
+            shape = RoundedCornerShape(26.dp),
+            border = BorderStroke(1.dp, palette.outline)
+        ) {
+            Column(
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = if (active.data.mode == GameMode.DAILY) "Daily Complete!" else "Cleared!",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = palette.onBackground
+                )
+
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for (i in 1..3) {
+                        Icon(
+                            imageVector = if (i <= active.lastStarsEarned) Icons.Rounded.Star else Icons.Rounded.StarOutline,
+                            contentDescription = null,
+                            tint = if (i <= active.lastStarsEarned) palette.warning else palette.outline,
+                            modifier = Modifier.size(36.dp)
+                        )
+                    }
+                }
+
+                Text(
+                    text = "${ScoringEngine.formatDuration(active.elapsedSeconds)}  •  +${active.lastCoinsEarned} Coins",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = palette.primary
+                )
+
+                if (active.shareCardText != null) {
+                    Surface(
+                        color = palette.card,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, palette.outline),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = active.shareCardText,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = palette.onBackground,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(
+                            onClick = onCopyShare,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("copy_daily_share_button")
+                        ) {
+                            Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.size(6.dp))
+                            Text(stringResource(R.string.action_copy))
+                        }
+                        OutlinedButton(
+                            onClick = onSystemShare,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("share_daily_button")
+                        ) {
+                            Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.size(6.dp))
+                            Text(stringResource(R.string.action_share))
+                        }
+                    }
+                }
+
+                if (!active.doubleCoinsClaimed) {
+                    OutlinedButton(
+                        onClick = onDoubleCoins,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("double_coins_ad_button"),
+                        border = BorderStroke(1.dp, palette.warningText)
+                    ) {
+                        Icon(
+                            Icons.Rounded.OndemandVideo,
+                            contentDescription = null,
+                            tint = palette.warningText,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.size(8.dp))
+                        Text(
+                            "Watch short video • 2× Coins",
+                            color = palette.warningText,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                Button(
+                    onClick = onNext,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .testTag("next_level_button"),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = palette.primary,
+                        contentColor = palette.onPrimary
+                    )
+                ) {
+                    Text(
+                        text = if (active.data.mode == GameMode.DAILY) {
+                            stringResource(R.string.action_back_home)
+                        } else {
+                            stringResource(R.string.action_next_level)
+                        },
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OutOfHeartsDialog(
+    canRevive: Boolean,
+    canSkip: Boolean,
+    isDaily: Boolean,
+    onReviveAd: () -> Unit,
+    onSkipAd: () -> Unit,
+    onRetry: () -> Unit,
+    onHome: () -> Unit
+) {
+    val palette = LocalSlipPathPalette.current
+    Dialog(onDismissRequest = {}) {
+        Surface(
+            color = palette.surface,
+            shape = RoundedCornerShape(26.dp),
+            border = BorderStroke(1.dp, palette.outline)
+        ) {
+            Column(
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.FavoriteBorder,
+                    contentDescription = null,
+                    tint = palette.danger,
+                    modifier = Modifier.size(40.dp)
+                )
+                Text("Out of Hearts", style = MaterialTheme.typography.headlineSmall, color = palette.onBackground)
+                Text(
+                    text = if (isDaily) {
+                        "Freeze your daily run and continue right here or start fresh."
+                    } else {
+                        "Revive right where you left off or retry."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.onMuted,
+                    textAlign = TextAlign.Center
+                )
+
+                if (canRevive) {
+                    Button(
+                        onClick = onReviveAd,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .testTag("revive_ad_button"),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = palette.primary,
+                            contentColor = palette.onPrimary
+                        )
+                    ) {
+                        Icon(Icons.Rounded.OndemandVideo, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.size(8.dp))
+                        Text(if (isDaily) "Watch video • Save Streak (+2 Hearts)" else "Watch short video • +2 Hearts")
+                    }
+                }
+
+                if (canSkip) {
+                    OutlinedButton(
+                        onClick = onSkipAd,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("skip_level_ad_button")
+                    ) {
+                        Icon(Icons.Rounded.FastForward, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.size(8.dp))
+                        Text("Watch short video • Skip Level")
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = onRetry,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("retry_level_button")
+                ) {
+                    Text(if (isDaily) "Retry Daily Puzzle" else "Retry Level")
+                }
+
+                TextButton(
+                    onClick = onHome,
+                    modifier = Modifier.testTag("out_of_hearts_home_button")
+                ) {
+                    Text(stringResource(R.string.action_home), color = palette.onMuted)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RewardedOfferDialog(
+    title: String,
+    body: String,
+    onWatch: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val palette = LocalSlipPathPalette.current
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            color = palette.surface,
+            shape = RoundedCornerShape(24.dp),
+            border = BorderStroke(1.dp, palette.outline)
+        ) {
+            Column(
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(title, style = MaterialTheme.typography.headlineSmall, color = palette.onBackground)
+                Text(body, style = MaterialTheme.typography.bodyMedium, color = palette.onMuted, textAlign = TextAlign.Center)
+                Button(
+                    onClick = onWatch,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .testTag("watch_rewarded_confirm_button"),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = palette.primary,
+                        contentColor = palette.onPrimary
+                    )
+                ) {
+                    Icon(Icons.Rounded.OndemandVideo, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.size(8.dp))
+                    Text(stringResource(R.string.action_watch_video))
+                }
+                TextButton(onClick = onDismiss) {
+                    Text(stringResource(R.string.action_not_now), color = palette.onMuted)
+                }
+            }
+        }
+    }
+}

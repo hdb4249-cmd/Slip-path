@@ -1,0 +1,6 @@
+{
+  "name": "SlipPath",
+  "description": "SlipPath: Arrow Escape — a minimalist 100% offline directional arrow escape puzzle game with portals, linked twins, ice tiles, daily challenges, and synthesized audio.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

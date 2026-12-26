@@ -1,0 +1,259 @@
+package com.example.audio
+
+import android.content.Context
+import android.media.AudioAttributes
+import android.media.SoundPool
+import android.os.Build
+import android.view.HapticFeedbackConstants
+import android.view.View
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.PI
+import kotlin.math.exp
+import kotlin.math.sin
+
+class SoundEngine(context: Context) {
+
+    private val appContext = context.applicationContext
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val soundPool: SoundPool = SoundPool.Builder()
+        .setMaxStreams(8)
+        .setAudioAttributes(
+            AudioAttributes.Builder()
+                .setUsage(AudioAttributes.USAGE_GAME)
+                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                .build()
+        )
+        .build()
+
+    @Volatile private var clearId = 0
+    @Volatile private var blockedId = 0
+    @Volatile private var iceId = 0
+    @Volatile private var warpId = 0
+    @Volatile private var victoryId = 0
+    @Volatile private var tapId = 0
+    @Volatile private var ready = false
+
+    @Volatile var soundEnabled: Boolean = true
+    @Volatile var hapticsEnabled: Boolean = true
+
+    init {
+        scope.launch { generateAndLoadSounds() }
+    }
+
+    private fun generateAndLoadSounds() {
+        runCatching {
+            val cacheFolder = File(appContext.cacheDir, "slippath_sfx").apply { mkdirs() }
+            clearId = loadWav(cacheFolder, "clear_pop.wav", synthesizeClearPop())
+            blockedId = loadWav(cacheFolder, "blocked_thud.wav", synthesizeBlockedThud())
+            iceId = loadWav(cacheFolder, "ice_melt.wav", synthesizeIceMelt())
+            warpId = loadWav(cacheFolder, "warp_chime.wav", synthesizeWarpChime())
+            victoryId = loadWav(cacheFolder, "victory.wav", synthesizeVictoryChord())
+            tapId = loadWav(cacheFolder, "ui_tap.wav", synthesizeTap())
+            ready = true
+        }
+    }
+
+    private fun loadWav(dir: File, name: String, pcmBytes: ByteArray): Int {
+        val file = File(dir, name)
+        if (!file.exists() || file.length() != pcmBytes.size.toLong()) {
+            file.writeBytes(pcmBytes)
+        }
+        return soundPool.load(file.absolutePath, 1)
+    }
+
+    fun playClear(pitchRate: Float, view: View? = null) {
+        if (soundEnabled && ready && clearId != 0) {
+            soundPool.play(clearId, 0.85f, 0.85f, 1, 0, pitchRate.coerceIn(0.5f, 2.0f))
+        }
+        performLightHaptic(view)
+    }
+
+    fun playWarp(view: View? = null) {
+        if (soundEnabled && ready && warpId != 0) {
+            soundPool.play(warpId, 0.72f, 0.72f, 1, 0, 1.0f)
+        }
+        performLightHaptic(view)
+    }
+
+    fun playIceMelt() {
+        if (soundEnabled && ready && iceId != 0) {
+            soundPool.play(iceId, 0.65f, 0.65f, 1, 0, 1.05f)
+        }
+    }
+
+    fun playBlocked(view: View? = null) {
+        if (soundEnabled && ready && blockedId != 0) {
+            soundPool.play(blockedId, 0.80f, 0.80f, 1, 0, 1.0f)
+        }
+        if (hapticsEnabled && view != null) {
+            val constant = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                HapticFeedbackConstants.REJECT
+            } else {
+                HapticFeedbackConstants.LONG_PRESS
+            }
+            view.performHapticFeedback(constant)
+        }
+    }
+
+    fun playVictory(view: View? = null) {
+        if (soundEnabled && ready && victoryId != 0) {
+            soundPool.play(victoryId, 0.90f, 0.90f, 2, 0, 1.0f)
+        }
+        if (hapticsEnabled && view != null) {
+            val constant = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                HapticFeedbackConstants.CONFIRM
+            } else {
+                HapticFeedbackConstants.VIRTUAL_KEY
+            }
+            view.performHapticFeedback(constant)
+        }
+    }
+
+    fun playTap(view: View? = null) {
+        if (soundEnabled && ready && tapId != 0) {
+            soundPool.play(tapId, 0.40f, 0.40f, 0, 0, 1.0f)
+        }
+        performLightHaptic(view)
+    }
+
+    private fun performLightHaptic(view: View?) {
+        if (!hapticsEnabled || view == null) return
+        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+    }
+
+    fun release() {
+        soundPool.release()
+    }
+
+    private val sampleRate = 44100
+
+    private fun synthesizeClearPop(): ByteArray {
+        val duration = 0.16
+        val samples = ShortArray((sampleRate * duration).toInt())
+        for (i in samples.indices) {
+            val t = i.toDouble() / sampleRate
+            val env = (1.0 - exp(-t * 180.0)) * exp(-t * 18.0)
+            val freq = 523.25 + 65.0 * (1.0 - exp(-t * 35.0)) // C5 subtle upward lift
+            val tone = 0.72 * sin(2.0 * PI * freq * t) +
+                0.22 * sin(2.0 * PI * (freq * 2.0) * t) * exp(-t * 28.0)
+            samples[i] = (tone * env * 22000.0).toInt().coerceIn(-32767, 32767).toShort()
+        }
+        return wrapWav(samples)
+    }
+
+    private fun synthesizeBlockedThud(): ByteArray {
+        val duration = 0.14
+        val samples = ShortArray((sampleRate * duration).toInt())
+        var phase = 0.0
+        for (i in samples.indices) {
+            val t = i.toDouble() / sampleRate
+            val env = exp(-t * 24.0)
+            val freq = 148.0 - 65.0 * (t / duration)
+            phase += 2.0 * PI * freq / sampleRate
+            val tone = 0.85 * sin(phase) + 0.15 * sin(phase * 2.0)
+            samples[i] = (tone * env * 24000.0).toInt().coerceIn(-32767, 32767).toShort()
+        }
+        return wrapWav(samples)
+    }
+
+    private fun synthesizeIceMelt(): ByteArray {
+        val duration = 0.24
+        val samples = ShortArray((sampleRate * duration).toInt())
+        val freqs = doubleArrayOf(1318.5, 1760.0, 2093.0)
+        for (i in samples.indices) {
+            val t = i.toDouble() / sampleRate
+            var mix = 0.0
+            for (k in freqs.indices) {
+                val start = k * 0.032
+                if (t >= start) {
+                    val lt = t - start
+                    mix += sin(2.0 * PI * freqs[k] * lt) * exp(-lt * 19.0) * 0.34
+                }
+            }
+            samples[i] = (mix * 20000.0).toInt().coerceIn(-32767, 32767).toShort()
+        }
+        return wrapWav(samples)
+    }
+
+    private fun synthesizeWarpChime(): ByteArray {
+        val duration = 0.28
+        val samples = ShortArray((sampleRate * duration).toInt())
+        var phase = 0.0
+        for (i in samples.indices) {
+            val t = i.toDouble() / sampleRate
+            val env = sin(PI * (t / duration)) * exp(-t * 3.0)
+            val freq = 392.0 + 520.0 * (t / duration)
+            phase += 2.0 * PI * freq / sampleRate
+            val tone = 0.7 * sin(phase) + 0.3 * sin(phase * 1.5)
+            samples[i] = (tone * env * 18000.0).toInt().coerceIn(-32767, 32767).toShort()
+        }
+        return wrapWav(samples)
+    }
+
+    private fun synthesizeVictoryChord(): ByteArray {
+        val duration = 0.68
+        val samples = ShortArray((sampleRate * duration).toInt())
+        // C major 9 warm arpeggio: C5, E5, G5, D6
+        val notes = doubleArrayOf(523.25, 659.25, 783.99, 1174.66)
+        for (i in samples.indices) {
+            val t = i.toDouble() / sampleRate
+            var mix = 0.0
+            for (k in notes.indices) {
+                val start = k * 0.07
+                if (t >= start) {
+                    val lt = t - start
+                    val env = (1.0 - exp(-lt * 140.0)) * exp(-lt * 4.8)
+                    mix += (0.7 * sin(2.0 * PI * notes[k] * lt) +
+                        0.2 * sin(2.0 * PI * notes[k] * 2.0 * lt)) * env * 0.30
+                }
+            }
+            samples[i] = (mix * 22000.0).toInt().coerceIn(-32767, 32767).toShort()
+        }
+        return wrapWav(samples)
+    }
+
+    private fun synthesizeTap(): ByteArray {
+        val duration = 0.032
+        val samples = ShortArray((sampleRate * duration).toInt())
+        for (i in samples.indices) {
+            val t = i.toDouble() / sampleRate
+            val env = exp(-t * 140.0)
+            val tone = sin(2.0 * PI * 680.0 * t)
+            samples[i] = (tone * env * 12000.0).toInt().coerceIn(-32767, 32767).toShort()
+        }
+        return wrapWav(samples)
+    }
+
+    private fun wrapWav(pcm: ShortArray): ByteArray {
+        val dataSize = pcm.size * 2
+        val out = ByteArrayOutputStream(44 + dataSize)
+        val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
+        header.put("RIFF".toByteArray(Charsets.US_ASCII))
+        header.putInt(36 + dataSize)
+        header.put("WAVE".toByteArray(Charsets.US_ASCII))
+        header.put("fmt ".toByteArray(Charsets.US_ASCII))
+        header.putInt(16)
+        header.putShort(1) // PCM
+        header.putShort(1) // Mono
+        header.putInt(sampleRate)
+        header.putInt(sampleRate * 2)
+        header.putShort(2) // Block align
+        header.putShort(16) // Bits per sample
+        header.put("data".toByteArray(Charsets.US_ASCII))
+        header.putInt(dataSize)
+        out.write(header.array())
+
+        val dataBuf = ByteBuffer.allocate(dataSize).order(ByteOrder.LITTLE_ENDIAN)
+        for (s in pcm) dataBuf.putShort(s)
+        out.write(dataBuf.array())
+        return out.toByteArray()
+    }
+}
