@@ -250,6 +250,12 @@ fun SlipPathTheme(
     val arrowLeft by animateColorAsState(palette.arrowLeft, animSpec, label = "theme_left")
     val portalA by animateColorAsState(palette.portalA, animSpec, label = "theme_pa")
     val portalB by animateColorAsState(palette.portalB, animSpec, label = "theme_pb")
+    val iceTint by animateColorAsState(palette.iceTint, animSpec, label = "theme_ice")
+    val danger by animateColorAsState(palette.danger, animSpec, label = "theme_danger")
+    val warning by animateColorAsState(palette.warning, animSpec, label = "theme_warning")
+    val warningText by animateColorAsState(palette.warningText, animSpec, label = "theme_warning_text")
+    val success by animateColorAsState(palette.success, animSpec, label = "theme_success")
+    val tileInk by animateColorAsState(palette.tileInk, animSpec, label = "theme_tile_ink")
 
     val smoothPalette = palette.copy(
         background = bg,
@@ -264,8 +270,14 @@ fun SlipPathTheme(
         arrowRight = arrowRight,
         arrowDown = arrowDown,
         arrowLeft = arrowLeft,
+        tileInk = tileInk,
         portalA = portalA,
-        portalB = portalB
+        portalB = portalB,
+        iceTint = iceTint,
+        danger = danger,
+        warning = warning,
+        warningText = warningText,
+        success = success
     )
 
     val colorScheme = if (smoothPalette.isDark) {

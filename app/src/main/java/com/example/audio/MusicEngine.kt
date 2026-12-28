@@ -91,6 +91,11 @@ class MusicEngine(private val application: Application) : DefaultLifecycleObserv
             musicEnabled = enabled
             targetVolume = clampedVol
 
+            // An explicit user toggle ON clears any prior focus-loss lockout before evaluating playback.
+            if (enableChanged && musicEnabled) {
+                pausedByAudioFocusLoss = false
+            }
+
             when {
                 !musicEnabled || !isAppInForeground || isPausedForAd -> {
                     pausedByAudioFocusLoss = false
@@ -98,12 +103,13 @@ class MusicEngine(private val application: Application) : DefaultLifecycleObserv
                 }
                 pausedByAudioFocusLoss -> Unit
                 themeChanged || (activePlayer == null && preparingPlayer == null) -> {
-                    if (ensureAudioFocus()) {
+                    val respectExternal = !enableChanged && !themeChanged
+                    if (ensureAudioFocus(respectExternalMusic = respectExternal)) {
                         startOrCrossFadeTo(themeId)
                     }
                 }
                 enableChanged -> {
-                    if (ensureAudioFocus()) {
+                    if (ensureAudioFocus(respectExternalMusic = false)) {
                         resumeOrStart()
                     }
                 }
@@ -120,7 +126,7 @@ class MusicEngine(private val application: Application) : DefaultLifecycleObserv
             if (paused) {
                 pausePlaybackSoftly(abandonFocus = true)
             } else if (musicEnabled && isAppInForeground && !pausedByAudioFocusLoss) {
-                if (ensureAudioFocus()) {
+                if (ensureAudioFocus(respectExternalMusic = true)) {
                     resumeOrStart()
                 }
             }
@@ -132,7 +138,7 @@ class MusicEngine(private val application: Application) : DefaultLifecycleObserv
             isAppInForeground = true
             pausedByAudioFocusLoss = false
             if (musicEnabled && !isPausedForAd) {
-                if (ensureAudioFocus()) {
+                if (ensureAudioFocus(respectExternalMusic = true)) {
                     resumeOrStart()
                 }
             }
@@ -146,12 +152,12 @@ class MusicEngine(private val application: Application) : DefaultLifecycleObserv
         }
     }
 
-    private fun ensureAudioFocus(): Boolean {
+    private fun ensureAudioFocus(respectExternalMusic: Boolean): Boolean {
         val am = audioManager ?: return true
         if (hasAudioFocus) return true
 
-        // Respect already-playing music/podcasts from another app without interrupting them.
-        if (am.isMusicActive) {
+        // Respect already-playing music/podcasts from another app on auto-start without interrupting them.
+        if (respectExternalMusic && am.isMusicActive) {
             pausedByAudioFocusLoss = true
             return false
         }
@@ -295,13 +301,24 @@ class MusicEngine(private val application: Application) : DefaultLifecycleObserv
             !pausedByAudioFocusLoss &&
             hasAudioFocus
 
+    @Volatile private var cacheCleaned = false
+
     private fun ensureTrackFile(themeId: String): File? {
         trackFiles[themeId]?.let { existing ->
             if (existing.exists() && existing.length() > 44L) return existing
         }
         return runCatching {
             val dir = File(application.cacheDir, "slippath_music").apply { mkdirs() }
-            val file = File(dir, "theme_${themeId}_v2.wav")
+            if (!cacheCleaned) {
+                cacheCleaned = true
+                // Purge orphaned v1/v2 music loops after upgrading to zero-overshoot v3 synthesis.
+                dir.listFiles()?.forEach { old ->
+                    if (old.isFile && !old.name.endsWith("_v3.wav")) {
+                        runCatching { old.delete() }
+                    }
+                }
+            }
+            val file = File(dir, "theme_${themeId}_v3.wav")
             if (!file.exists() || file.length() <= 44L) {
                 file.writeBytes(ThemeMusicSynth.generateWav(themeId))
             }

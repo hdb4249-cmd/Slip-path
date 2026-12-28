@@ -10,21 +10,24 @@ import com.example.domain.CellPos
 import com.example.domain.Direction
 import com.example.domain.GameMode
 import com.example.domain.SavedLevelSession
+import com.example.domain.SavedMoveSnapshot
 import com.example.domain.Tile
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.io.File
+import java.time.LocalDate
 import java.util.UUID
 
 @RunWith(RobolectricTestRunner::class)
@@ -95,5 +98,61 @@ class GamePreferencesRepositoryTest {
 
         repo.clearSession(GameMode.CLASSIC)
         assertNull(repo.progressFlow.first().savedClassicSession)
+    }
+
+    @Test
+    fun savedMoveSnapshotPersistsPreMoveScore() = runBlocking {
+        val (repo, _) = newTestRepo()
+        val snapshot = SavedMoveSnapshot(
+            tiles = listOf(Tile(1, 0, 0, Direction.RIGHT)),
+            movesTaken = 2,
+            score = 450
+        )
+        val session = SavedLevelSession(
+            mode = GameMode.CLASSIC,
+            levelNumber = 3,
+            displayNumber = 3,
+            size = 4,
+            mask = BoardMask.SQUARE,
+            activeMaskCells = listOf(CellPos(0, 0)),
+            portals = emptyList(),
+            initialTiles = listOf(Tile(1, 0, 0, Direction.RIGHT)),
+            currentTiles = emptyList(),
+            heartsRemaining = 3,
+            shieldsRemaining = 0,
+            mistakes = 0,
+            elapsedSeconds = 12,
+            undosLeft = 2,
+            shufflesLeft = 1,
+            revivedThisLevel = false,
+            movesTaken = 3,
+            score = 950,
+            combo = 5,
+            undoStack = listOf(snapshot)
+        )
+
+        repo.saveSession(session)
+        val loaded = repo.progressFlow.first().savedClassicSession
+        assertNotNull(loaded)
+        assertEquals(1, loaded!!.undoStack.size)
+        assertEquals(450, loaded.undoStack.first().score)
+    }
+
+    @Test
+    fun recordDailyCompletionReportsNewBestAccurately() = runBlocking {
+        val (repo, _) = newTestRepo()
+        val day = LocalDate.of(2026, 12, 26)
+
+        val first = repo.recordDailyCompletion(day, elapsedSeconds = 50, shareCard = "c1", coinsEarned = 40)
+        assertTrue(first)
+
+        val slower = repo.recordDailyCompletion(day.plusDays(1), elapsedSeconds = 60, shareCard = "c2", coinsEarned = 40)
+        assertFalse(slower)
+
+        val equal = repo.recordDailyCompletion(day.plusDays(2), elapsedSeconds = 50, shareCard = "c3", coinsEarned = 40)
+        assertFalse(equal)
+
+        val faster = repo.recordDailyCompletion(day.plusDays(3), elapsedSeconds = 38, shareCard = "c4", coinsEarned = 40)
+        assertTrue(faster)
     }
 }

@@ -97,7 +97,8 @@ data class RayTraceResult(
 @Serializable
 data class SavedMoveSnapshot(
     val tiles: List<Tile>,
-    val movesTaken: Int
+    val movesTaken: Int,
+    val score: Int = 0
 )
 
 @Serializable

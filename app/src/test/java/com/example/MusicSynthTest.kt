@@ -74,6 +74,11 @@ class MusicSynthTest {
                 "Loop boundary should not hard-click for ${spec.themeId}: jump=${abs(firstSample - lastSample)}",
                 abs(firstSample - lastSample) < 1500
             )
+            // Confirm wrap-around start/end samples stay well below full-scale peak (no +4.4 dB splice bump)
+            assertTrue(
+                "Loop boundary amplitude overshoot for ${spec.themeId}: start=${abs(firstSample)}, end=${abs(lastSample)}, max=$maxAmp",
+                abs(firstSample) < (maxAmp * 0.65) && abs(lastSample) < (maxAmp * 0.65)
+            )
         }
     }
 

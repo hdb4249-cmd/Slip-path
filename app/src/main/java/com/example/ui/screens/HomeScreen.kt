@@ -38,6 +38,7 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.LocalFireDepartment
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.MusicOff
@@ -89,6 +90,7 @@ import com.example.audio.ThemeMusicSynth
 import com.example.ui.components.AmbientBackdrop
 import com.example.ui.components.CoinPill
 import com.example.ui.components.HudIconBadgeButton
+import com.example.ui.components.rememberAnimationsEnabled
 import com.example.ui.theme.LocalSlipPathPalette
 import com.example.ui.viewmodel.SlipPathUiState
 import kotlinx.coroutines.delay
@@ -100,6 +102,7 @@ fun HomeScreen(
     onPlayClassic: () -> Unit,
     onPlayDaily: () -> Unit,
     onPlayZen: () -> Unit,
+    onOpenLevels: () -> Unit,
     onOpenThemes: () -> Unit,
     onOpenSettings: () -> Unit,
     onToggleSound: () -> Unit,
@@ -180,7 +183,7 @@ fun HomeScreen(
                     color = palette.onBackground
                 )
                 Text(
-                    text = "ARROW ESCAPE",
+                    text = stringResource(R.string.home_subtitle),
                     style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 3.2.sp),
                     color = palette.primary
                 )
@@ -188,24 +191,42 @@ fun HomeScreen(
                 Spacer(Modifier.height(10.dp))
 
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    Surface(
+                        modifier = Modifier
+                            .defaultMinSize(minHeight = 32.dp)
+                            .clip(RoundedCornerShape(50))
+                            .clickable(role = Role.Button, onClick = onOpenLevels)
+                            .testTag("home_levels_chip"),
+                        color = palette.card.copy(alpha = 0.85f),
+                        shape = RoundedCornerShape(50),
+                        border = BorderStroke(1.dp, palette.outline)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Star,
-                            contentDescription = null,
-                            tint = palette.warning,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = "${state.progress.totalStars} Stars",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = palette.onMuted
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Star,
+                                contentDescription = null,
+                                tint = palette.warning,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.home_stars_count, state.progress.totalStars),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.onBackground
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.GridView,
+                                contentDescription = stringResource(R.string.home_levels_button),
+                                tint = palette.onMuted,
+                                modifier = Modifier.size(13.dp)
+                            )
+                        }
                     }
 
                     // Active soundtrack pill — opens Themes drawer to preview moods
@@ -225,7 +246,7 @@ fun HomeScreen(
                         ) {
                             Icon(
                                 imageVector = if (state.progress.musicEnabled) Icons.Rounded.MusicNote else Icons.Rounded.MusicOff,
-                                contentDescription = "Active theme soundtrack",
+                                contentDescription = stringResource(R.string.toggle_music_cd),
                                 tint = if (state.progress.musicEnabled) palette.primary else palette.onMuted,
                                 modifier = Modifier.size(13.dp)
                             )
@@ -440,16 +461,22 @@ private fun FloatingArrowMotif(
     modifier: Modifier = Modifier
 ) {
     val palette = LocalSlipPathPalette.current
-    val transition = rememberInfiniteTransition(label = "motif")
-    val drift by transition.animateFloat(
-        initialValue = -1f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(2200, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "drift"
-    )
+    val animationsEnabled = rememberAnimationsEnabled()
+    val drift: Float = if (animationsEnabled) {
+        val transition = rememberInfiniteTransition(label = "motif")
+        val animated by transition.animateFloat(
+            initialValue = -1f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(2200, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "drift"
+        )
+        animated
+    } else {
+        0f
+    }
     var tapCount by remember { mutableIntStateOf(0) }
     var bouncing by remember { mutableStateOf(false) }
 

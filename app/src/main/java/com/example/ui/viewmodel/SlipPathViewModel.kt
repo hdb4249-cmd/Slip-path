@@ -1,16 +1,21 @@
 package com.example.ui.viewmodel
 
 import android.view.View
+import androidx.annotation.StringRes
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.example.R
 import com.example.audio.MusicEngine
 import com.example.audio.SoundEngine
 import com.example.data.local.GamePreferencesRepository
+import com.example.domain.CellPos
+import com.example.domain.Direction
 import com.example.domain.GameMode
 import com.example.domain.LevelData
 import com.example.domain.LevelGenerator
 import com.example.domain.PlayerProgress
+import com.example.domain.RaySegment
 import com.example.domain.RayTracer
 import com.example.domain.SavedLevelSession
 import com.example.domain.SavedMoveSnapshot
@@ -18,10 +23,14 @@ import com.example.domain.ScoringEngine
 import com.example.domain.Tile
 import com.example.ui.components.BlockedNudgeAnim
 import com.example.ui.components.BlockedRayAnim
+import com.example.ui.components.BoardRecoilAnim
 import com.example.ui.components.FlashPulse
 import com.example.ui.components.FloatingTextPopup
 import com.example.ui.components.FlyingTileAnim
+import com.example.ui.components.HintRayAnim
 import com.example.ui.components.ParticleBurst
+import com.example.ui.components.ThawPopAnim
+import com.example.ui.components.TrayRippleWave
 import com.example.ui.theme.SlipPathPalette
 import com.example.ui.theme.SlipPathPalettes
 import kotlinx.coroutines.Dispatchers
@@ -37,6 +46,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
+import kotlin.math.hypot
 
 enum class ScreenRoute { HOME, GAMEPLAY }
 
@@ -68,7 +78,11 @@ data class ActiveLevelState(
     val doubleCoinsClaimed: Boolean = false,
     val lastCoinsEarned: Int = 0,
     val lastStarsEarned: Int = 3,
-    val shareCardText: String? = null
+    val isReplay: Boolean = false,
+    val isNewDailyBest: Boolean = false,
+    val shareCardText: String? = null,
+    val isLevelClearing: Boolean = false,
+    val levelSpawnNanos: Long = System.nanoTime()
 )
 
 data class SlipPathUiState(
@@ -80,12 +94,17 @@ data class SlipPathUiState(
     val activeLevel: ActiveLevelState? = null,
     val overlay: GameplayOverlay = GameplayOverlay.NONE,
     val showThemesSheet: Boolean = false,
+    val showLevelSelectSheet: Boolean = false,
     val showSettingsDialog: Boolean = false,
     val flyingAnims: List<FlyingTileAnim> = emptyList(),
     val nudgeAnims: List<BlockedNudgeAnim> = emptyList(),
     val blockedRays: List<BlockedRayAnim> = emptyList(),
+    val hintRays: List<HintRayAnim> = emptyList(),
     val particles: List<ParticleBurst> = emptyList(),
     val flashes: List<FlashPulse> = emptyList(),
+    val thawPops: List<ThawPopAnim> = emptyList(),
+    val recoilAnim: BoardRecoilAnim? = null,
+    val trayRipple: TrayRippleWave? = null,
     val popups: List<FloatingTextPopup> = emptyList()
 ) {
     val activePalette: SlipPathPalette
@@ -97,14 +116,14 @@ data class SlipPathUiState(
     val canSkipCurrentLevel: Boolean
         get() {
             val lvl = activeLevel ?: return false
-            if (lvl.data.mode != GameMode.CLASSIC) return false
+            if (lvl.data.mode != GameMode.CLASSIC || lvl.isReplay) return false
             val key = "${lvl.data.mode}_${lvl.data.levelNumber}"
             return (progress.consecutiveFailures[key] ?: 0) >= 2
         }
 }
 
 sealed interface SlipPathEvent {
-    data class ShowMessage(val message: String) : SlipPathEvent
+    data class ShowMessage(@StringRes val resId: Int, val args: List<Any> = emptyList()) : SlipPathEvent
     data class LevelFinishedForAds(val mode: GameMode, val levelNumber: Int) : SlipPathEvent
 }
 
@@ -122,6 +141,9 @@ class SlipPathViewModel(
 
     private var timerJob: Job? = null
     private var levelGenJob: Job? = null
+    private var clearFinaleJob: Job? = null
+    private var lastMusicSettings: Triple<String, Boolean, Float>? = null
+    private var lastPreviewMusicVolume: Float = 0.45f
     private var burstSeed = 1
     private var nextPopupId = 1
 
@@ -130,11 +152,17 @@ class SlipPathViewModel(
             repository.progressFlow.collect { progress ->
                 soundEngine.soundEnabled = progress.soundEnabled
                 soundEngine.hapticsEnabled = progress.hapticsEnabled
-                musicEngine.applySettings(
-                    themeId = progress.selectedThemeId,
-                    enabled = progress.musicEnabled,
-                    volume = progress.musicVolume
-                )
+                lastPreviewMusicVolume = progress.musicVolume
+
+                val nextMusic = Triple(progress.selectedThemeId, progress.musicEnabled, progress.musicVolume)
+                if (nextMusic != lastMusicSettings) {
+                    lastMusicSettings = nextMusic
+                    musicEngine.applySettings(
+                        themeId = progress.selectedThemeId,
+                        enabled = progress.musicEnabled,
+                        volume = progress.musicVolume
+                    )
+                }
                 _uiState.update { it.copy(progress = progress, isHydrated = true) }
             }
         }
@@ -159,8 +187,17 @@ class SlipPathViewModel(
         if (resumeIfAvailable && saved != null && saved.levelNumber == prog.currentClassicLevel && saved.currentTiles.isNotEmpty()) {
             openSavedSession(saved)
         } else {
-            generateAndStart(GameMode.CLASSIC, prog.currentClassicLevel, prog.currentClassicLevel)
+            generateAndStart(GameMode.CLASSIC, prog.currentClassicLevel, prog.currentClassicLevel, isReplay = false)
         }
+    }
+
+    fun startClassicLevel(levelNumber: Int) {
+        val state = _uiState.value
+        if (!state.isHydrated) return
+        val clamped = levelNumber.coerceIn(1, state.progress.highestClassicLevel.coerceAtLeast(1))
+        val isReplay = clamped < state.progress.highestClassicLevel
+        _uiState.update { it.copy(showLevelSelectSheet = false) }
+        generateAndStart(GameMode.CLASSIC, clamped, clamped, isReplay = isReplay)
     }
 
     fun startDaily() {
@@ -173,7 +210,7 @@ class SlipPathViewModel(
         if (saved != null && saved.levelNumber == seedInt && saved.currentTiles.isNotEmpty()) {
             openSavedSession(saved)
         } else {
-            generateAndStart(GameMode.DAILY, seedInt, displayNum)
+            generateAndStart(GameMode.DAILY, seedInt, displayNum, isReplay = false)
         }
     }
 
@@ -181,12 +218,14 @@ class SlipPathViewModel(
         val state = _uiState.value
         if (!state.isHydrated) return
         val lvl = state.progress.zenLevel
-        generateAndStart(GameMode.ZEN, lvl, lvl)
+        generateAndStart(GameMode.ZEN, lvl, lvl, isReplay = false)
     }
 
     fun goHome() {
         levelGenJob?.cancel()
         levelGenJob = null
+        clearFinaleJob?.cancel()
+        clearFinaleJob = null
         persistActiveSession()
         stopTimer()
         _uiState.update {
@@ -198,8 +237,12 @@ class SlipPathViewModel(
                 flyingAnims = emptyList(),
                 nudgeAnims = emptyList(),
                 blockedRays = emptyList(),
+                hintRays = emptyList(),
                 particles = emptyList(),
                 flashes = emptyList(),
+                thawPops = emptyList(),
+                recoilAnim = null,
+                trayRipple = null,
                 popups = emptyList()
             )
         }
@@ -208,6 +251,8 @@ class SlipPathViewModel(
     private fun openSavedSession(saved: SavedLevelSession) {
         levelGenJob?.cancel()
         levelGenJob = null
+        clearFinaleJob?.cancel()
+        clearFinaleJob = null
         val levelData = LevelData(
             mode = saved.mode,
             levelNumber = saved.levelNumber,
@@ -224,6 +269,8 @@ class SlipPathViewModel(
         } else {
             GameplayOverlay.NONE
         }
+        val isReplay = saved.mode == GameMode.CLASSIC &&
+            saved.levelNumber < _uiState.value.progress.highestClassicLevel
         _uiState.update {
             it.copy(
                 route = ScreenRoute.GAMEPLAY,
@@ -242,13 +289,19 @@ class SlipPathViewModel(
                     shufflesLeft = saved.shufflesLeft,
                     revivedThisLevel = saved.revivedThisLevel,
                     movesTaken = saved.movesTaken,
-                    undoStack = saved.undoStack
+                    undoStack = saved.undoStack,
+                    isReplay = isReplay,
+                    levelSpawnNanos = System.nanoTime()
                 ),
                 flyingAnims = emptyList(),
                 nudgeAnims = emptyList(),
                 blockedRays = emptyList(),
+                hintRays = emptyList(),
                 particles = emptyList(),
                 flashes = emptyList(),
+                thawPops = emptyList(),
+                recoilAnim = null,
+                trayRipple = null,
                 popups = emptyList()
             )
         }
@@ -259,8 +312,10 @@ class SlipPathViewModel(
         }
     }
 
-    private fun generateAndStart(mode: GameMode, levelNumber: Int, displayNumber: Int) {
+    private fun generateAndStart(mode: GameMode, levelNumber: Int, displayNumber: Int, isReplay: Boolean) {
         levelGenJob?.cancel()
+        clearFinaleJob?.cancel()
+        clearFinaleJob = null
         stopTimer()
         _uiState.update {
             it.copy(
@@ -270,8 +325,12 @@ class SlipPathViewModel(
                 flyingAnims = emptyList(),
                 nudgeAnims = emptyList(),
                 blockedRays = emptyList(),
+                hintRays = emptyList(),
                 particles = emptyList(),
                 flashes = emptyList(),
+                thawPops = emptyList(),
+                recoilAnim = null,
+                trayRipple = null,
                 popups = emptyList()
             )
         }
@@ -284,7 +343,9 @@ class SlipPathViewModel(
                 data = data,
                 tiles = data.initialTiles,
                 heartsRemaining = if (mode == GameMode.ZEN) 99 else 3,
-                shieldsRemaining = 0
+                shieldsRemaining = 0,
+                isReplay = isReplay,
+                levelSpawnNanos = System.nanoTime()
             )
             _uiState.update {
                 it.copy(isLoadingLevel = false, activeLevel = active)
@@ -300,14 +361,16 @@ class SlipPathViewModel(
             while (true) {
                 delay(1_000L)
                 val current = _uiState.value
+                val lvl = current.activeLevel
                 if (current.route == ScreenRoute.GAMEPLAY &&
                     current.overlay == GameplayOverlay.NONE &&
                     !current.isLoadingLevel &&
-                    current.activeLevel != null
+                    lvl != null &&
+                    !lvl.isLevelClearing
                 ) {
                     _uiState.update { state ->
-                        state.activeLevel?.let { lvl ->
-                            state.copy(activeLevel = lvl.copy(elapsedSeconds = lvl.elapsedSeconds + 1))
+                        state.activeLevel?.takeIf { !it.isLevelClearing }?.let { activeLvl ->
+                            state.copy(activeLevel = activeLvl.copy(elapsedSeconds = activeLvl.elapsedSeconds + 1))
                         } ?: state
                     }
                 }
@@ -320,14 +383,26 @@ class SlipPathViewModel(
         timerJob = null
     }
 
+    fun playHoldTick(view: View? = null) {
+        soundEngine.playHoldTick(view)
+    }
+
     fun onTileTapped(tile: Tile, view: View? = null) {
         val state = _uiState.value
         val active = state.activeLevel ?: return
-        if (state.overlay != GameplayOverlay.NONE || state.isLoadingLevel) return
+        if (state.overlay != GameplayOverlay.NONE || state.isLoadingLevel || active.isLevelClearing) return
 
         val group = RayTracer.getTileGroup(tile, active.tiles)
         if (group.any { it.isFrozen }) {
-            handleBlockedTap(active, group, emptyList(), emptyList(), view, "Ice-locked — clear an adjacent arrow")
+            handleBlockedTap(
+                active = active,
+                group = group,
+                recoilDir = tile.direction,
+                blockerCells = emptyList(),
+                rayAnims = emptyList(),
+                view = view,
+                hintMsgRes = R.string.msg_ice_locked
+            )
             return
         }
 
@@ -336,16 +411,24 @@ class SlipPathViewModel(
         val allClear = eval.values.all { it.isClear }
 
         if (!allClear) {
-            val blockedMsg = if (group.size > 1) "Both linked arrows need a clear path" else null
+            val blockedMsgRes = if (group.size > 1) R.string.msg_twins_blocked else null
             val blockerCells = eval.values.mapNotNull { it.blockerPos }
             val rayAnims = eval.values.filter { !it.isClear && it.segments.isNotEmpty() }.map {
                 BlockedRayAnim(segments = it.segments, startNanos = System.nanoTime())
             }
-            handleBlockedTap(active, group, blockerCells, rayAnims, view, blockedMsg)
+            handleBlockedTap(
+                active = active,
+                group = group,
+                recoilDir = tile.direction,
+                blockerCells = blockerCells,
+                rayAnims = rayAnims,
+                view = view,
+                hintMsgRes = blockedMsgRes
+            )
             return
         }
 
-        // CLEAR! Launch animation, particles, harmonic chime, ice melt & undo snapshot
+        // CLEAR! Launch animation, portal warp bursts, ice shards, harmonic chime & undo snapshot
         val nowNanos = System.nanoTime()
         val nowMs = System.currentTimeMillis()
         val scoreRes = ScoringEngine.evaluateClear(
@@ -376,17 +459,41 @@ class SlipPathViewModel(
                 FlyingTileAnim(tile = t, segments = ray.segments, startNanos = nowNanos)
             }
         }
-        val newParticles = group.map { t ->
-            ParticleBurst(
-                originRow = t.row.toFloat(),
-                originCol = t.col.toFloat(),
-                color = palette.colorFor(t.direction),
-                startNanos = nowNanos,
-                seed = burstSeed++
+        val newParticles = ArrayList<ParticleBurst>(group.size + meltedPositions.size + 2)
+        val newFlashes = ArrayList<FlashPulse>(meltedPositions.size + 4)
+
+        for (t in group) {
+            newParticles.add(
+                ParticleBurst(
+                    originRow = t.row.toFloat(),
+                    originCol = t.col.toFloat(),
+                    color = palette.colorFor(t.direction),
+                    startNanos = nowNanos,
+                    seed = burstSeed++
+                )
             )
+            // Portal entry + delayed exit bursts based on exact segment-length fraction
+            val ray = eval[t.id]
+            if (ray != null && ray.segments.size >= 2) {
+                spawnPortalBursts(ray.segments, active.data.portals, palette, nowNanos, newFlashes, newParticles)
+            }
         }
-        val newFlashes = meltedPositions.map { pos ->
-            FlashPulse(cell = pos, color = palette.iceTint, startNanos = nowNanos)
+
+        val newThawPops = ArrayList<ThawPopAnim>(meltedPositions.size)
+        for (pos in meltedPositions) {
+            newFlashes.add(FlashPulse(cell = pos, color = palette.iceTint, startNanos = nowNanos))
+            newParticles.add(
+                ParticleBurst(
+                    originRow = pos.row.toFloat(),
+                    originCol = pos.col.toFloat(),
+                    color = palette.iceTint,
+                    startNanos = nowNanos,
+                    seed = burstSeed++,
+                    isIceShard = true,
+                    durationNanos = 540_000_000L
+                )
+            )
+            newThawPops.add(ThawPopAnim(cell = pos, startNanos = nowNanos))
         }
 
         val anchor = group.first()
@@ -440,7 +547,14 @@ class SlipPathViewModel(
             )
         }
 
-        val newUndoStack = (active.undoStack + SavedMoveSnapshot(active.tiles, active.movesTaken)).takeLast(12)
+        val newUndoStack = (
+            active.undoStack + SavedMoveSnapshot(
+                tiles = active.tiles,
+                movesTaken = active.movesTaken,
+                score = active.score
+            )
+            ).takeLast(12)
+
         val updatedActive = active.copy(
             tiles = remainingTiles,
             score = active.score + scoreRes.pointsAdded,
@@ -451,30 +565,102 @@ class SlipPathViewModel(
             hintTileIds = active.hintTileIds - groupIds
         )
 
+        val isBoardCleared = remainingTiles.isEmpty()
+        val ripple = if (isBoardCleared) {
+            TrayRippleWave(origin = anchor.pos, color = palette.primary, startNanos = nowNanos)
+        } else null
+
         _uiState.update {
             it.copy(
                 activeLevel = updatedActive,
                 flyingAnims = (it.flyingAnims.filter { a -> nowNanos - a.startNanos < a.durationNanos } + newFlying),
-                particles = (it.particles.filter { p -> nowNanos - p.startNanos < p.durationNanos } + newParticles),
-                flashes = (it.flashes.filter { f -> nowNanos - f.startNanos < f.durationNanos } + newFlashes),
+                particles = (it.particles.filter { p -> nowNanos - p.startNanos < p.delayNanos + p.durationNanos } + newParticles),
+                flashes = (it.flashes.filter { f -> nowNanos - f.startNanos < f.delayNanos + f.durationNanos } + newFlashes),
+                thawPops = (it.thawPops.filter { tp -> nowNanos - tp.startNanos < tp.durationNanos } + newThawPops),
+                hintRays = if (isBoardCleared || (active.hintTileIds.isNotEmpty() && groupIds.any { id -> id in active.hintTileIds })) {
+                    emptyList()
+                } else {
+                    it.hintRays.filter { h -> nowNanos - h.startNanos < h.durationNanos }
+                },
+                trayRipple = ripple ?: it.trayRipple,
                 popups = (it.popups.filter { pop -> nowNanos - pop.startNanos < pop.durationNanos } + newPopups).takeLast(10)
             )
         }
 
-        if (remainingTiles.isEmpty()) {
+        if (isBoardCleared) {
             completeLevel(updatedActive, view)
         } else {
             persistActiveSession()
         }
     }
 
+    private fun spawnPortalBursts(
+        segments: List<RaySegment>,
+        portals: List<com.example.domain.PortalPair>,
+        palette: SlipPathPalette,
+        nowNanos: Long,
+        outFlashes: MutableList<FlashPulse>,
+        outParticles: MutableList<ParticleBurst>
+    ) {
+        val segLengths = FloatArray(segments.size)
+        var totalLen = 0f
+        for (i in segments.indices) {
+            val s = segments[i]
+            val d = hypot(s.toCol - s.fromCol, s.toRow - s.fromRow).coerceAtLeast(0.001f)
+            segLengths[i] = d
+            totalLen += d
+        }
+        val animDurationNanos = 380_000_000f
+        var cumulative = 0f
+        for (i in 0 until segments.lastIndex) {
+            val seg = segments[i]
+            cumulative += segLengths[i]
+            val portalId = seg.exitsViaPortalId ?: continue
+            val pair = portals.firstOrNull { it.pairId == portalId } ?: continue
+            val delayNanos = ((cumulative / totalLen) * animDurationNanos).toLong().coerceAtLeast(0L)
+            val exitPos = CellPos(seg.toRow.toInt().coerceAtLeast(0), seg.toCol.toInt().coerceAtLeast(0))
+            val nextSeg = segments[i + 1]
+            val enterPos = CellPos(nextSeg.fromRow.toInt().coerceAtLeast(0), nextSeg.fromCol.toInt().coerceAtLeast(0))
+            val entryColor = if (pair.a.cell == exitPos) palette.portalA else palette.portalB
+            val exitColor = if (entryColor == palette.portalA) palette.portalB else palette.portalA
+
+            outFlashes.add(FlashPulse(cell = exitPos, color = entryColor, startNanos = nowNanos, delayNanos = delayNanos))
+            outParticles.add(
+                ParticleBurst(
+                    originRow = seg.toRow,
+                    originCol = seg.toCol,
+                    color = entryColor,
+                    startNanos = nowNanos,
+                    seed = burstSeed++,
+                    delayNanos = delayNanos,
+                    durationNanos = 380_000_000L
+                )
+            )
+            outFlashes.add(
+                FlashPulse(cell = enterPos, color = exitColor, startNanos = nowNanos, delayNanos = delayNanos + 28_000_000L)
+            )
+            outParticles.add(
+                ParticleBurst(
+                    originRow = nextSeg.fromRow,
+                    originCol = nextSeg.fromCol,
+                    color = exitColor,
+                    startNanos = nowNanos,
+                    seed = burstSeed++,
+                    delayNanos = delayNanos + 28_000_000L,
+                    durationNanos = 380_000_000L
+                )
+            )
+        }
+    }
+
     private fun handleBlockedTap(
         active: ActiveLevelState,
         group: List<Tile>,
-        blockerCells: List<com.example.domain.CellPos>,
+        recoilDir: Direction,
+        blockerCells: List<CellPos>,
         rayAnims: List<BlockedRayAnim>,
         view: View?,
-        hintMessage: String?
+        @StringRes hintMsgRes: Int?
     ) {
         soundEngine.playBlocked(view)
         val nowNanos = System.nanoTime()
@@ -482,6 +668,7 @@ class SlipPathViewModel(
         val nudges = group.map { BlockedNudgeAnim(it.id, it.direction, nowNanos) }
         val flashTargets = (group.map { it.pos } + blockerCells).distinct()
         val blockerFlashes = flashTargets.map { FlashPulse(it, palette.warning, nowNanos) }
+        val recoil = BoardRecoilAnim(direction = recoilDir, startNanos = nowNanos)
 
         if (active.data.mode == GameMode.ZEN) {
             _uiState.update {
@@ -489,10 +676,11 @@ class SlipPathViewModel(
                     activeLevel = active.copy(combo = 0),
                     nudgeAnims = it.nudgeAnims.filter { n -> nowNanos - n.startNanos < n.durationNanos } + nudges,
                     blockedRays = it.blockedRays.filter { r -> nowNanos - r.startNanos < r.durationNanos } + rayAnims,
-                    flashes = it.flashes.filter { f -> nowNanos - f.startNanos < f.durationNanos } + blockerFlashes
+                    flashes = it.flashes.filter { f -> nowNanos - f.startNanos < f.delayNanos + f.durationNanos } + blockerFlashes,
+                    recoilAnim = recoil
                 )
             }
-            if (hintMessage != null) _events.tryEmit(SlipPathEvent.ShowMessage(hintMessage))
+            if (hintMsgRes != null) _events.tryEmit(SlipPathEvent.ShowMessage(hintMsgRes))
             return
         }
 
@@ -503,10 +691,11 @@ class SlipPathViewModel(
                     activeLevel = shielded,
                     nudgeAnims = it.nudgeAnims.filter { n -> nowNanos - n.startNanos < n.durationNanos } + nudges,
                     blockedRays = it.blockedRays.filter { r -> nowNanos - r.startNanos < r.durationNanos } + rayAnims,
-                    flashes = it.flashes.filter { f -> nowNanos - f.startNanos < f.durationNanos } + blockerFlashes
+                    flashes = it.flashes.filter { f -> nowNanos - f.startNanos < f.delayNanos + f.durationNanos } + blockerFlashes,
+                    recoilAnim = recoil
                 )
             }
-            _events.tryEmit(SlipPathEvent.ShowMessage("Shield absorbed that hit!"))
+            _events.tryEmit(SlipPathEvent.ShowMessage(R.string.msg_shield_absorbed))
             persistActiveSession()
             return
         }
@@ -521,11 +710,13 @@ class SlipPathViewModel(
 
         if (nextHearts == 0) {
             stopTimer()
-            val failKey = "${active.data.mode}_${active.data.levelNumber}"
-            viewModelScope.launch {
-                repository.update { prog ->
-                    val count = (prog.consecutiveFailures[failKey] ?: 0) + 1
-                    prog.copy(consecutiveFailures = prog.consecutiveFailures + (failKey to count))
+            if (!active.isReplay && active.data.mode == GameMode.CLASSIC) {
+                val failKey = "${active.data.mode}_${active.data.levelNumber}"
+                viewModelScope.launch {
+                    repository.update { prog ->
+                        val count = (prog.consecutiveFailures[failKey] ?: 0) + 1
+                        prog.copy(consecutiveFailures = prog.consecutiveFailures + (failKey to count))
+                    }
                 }
             }
             _uiState.update {
@@ -534,10 +725,10 @@ class SlipPathViewModel(
                     overlay = GameplayOverlay.OUT_OF_HEARTS,
                     nudgeAnims = it.nudgeAnims.filter { n -> nowNanos - n.startNanos < n.durationNanos } + nudges,
                     blockedRays = it.blockedRays.filter { r -> nowNanos - r.startNanos < r.durationNanos } + rayAnims,
-                    flashes = it.flashes.filter { f -> nowNanos - f.startNanos < f.durationNanos } + blockerFlashes
+                    flashes = it.flashes.filter { f -> nowNanos - f.startNanos < f.delayNanos + f.durationNanos } + blockerFlashes,
+                    recoilAnim = recoil
                 )
             }
-            // Persist 0-heart state honestly so killing the app cannot give a free 1-heart rollback.
             persistActiveSession()
         } else {
             _uiState.update {
@@ -545,29 +736,37 @@ class SlipPathViewModel(
                     activeLevel = updated,
                     nudgeAnims = it.nudgeAnims.filter { n -> nowNanos - n.startNanos < n.durationNanos } + nudges,
                     blockedRays = it.blockedRays.filter { r -> nowNanos - r.startNanos < r.durationNanos } + rayAnims,
-                    flashes = it.flashes.filter { f -> nowNanos - f.startNanos < f.durationNanos } + blockerFlashes
+                    flashes = it.flashes.filter { f -> nowNanos - f.startNanos < f.delayNanos + f.durationNanos } + blockerFlashes,
+                    recoilAnim = recoil
                 )
             }
-            if (hintMessage != null) _events.tryEmit(SlipPathEvent.ShowMessage(hintMessage))
+            if (hintMsgRes != null) _events.tryEmit(SlipPathEvent.ShowMessage(hintMsgRes))
             persistActiveSession()
         }
     }
 
     private fun completeLevel(active: ActiveLevelState, view: View?) {
         stopTimer()
+        clearFinaleJob?.cancel()
         soundEngine.playVictory(view)
 
         val stars = ScoringEngine.calculateStars(active.data.mode, active.mistakes)
-        val coins = ScoringEngine.calculateCoinReward(active.data.mode, active.data.size, stars)
+        val progSnapshot = _uiState.value.progress
+        val prevStars = if (active.data.mode == GameMode.CLASSIC) {
+            progSnapshot.levelStars[active.data.levelNumber] ?: 0
+        } else 0
+        val coins = if (active.data.mode == GameMode.CLASSIC) {
+            ScoringEngine.calculateClassicCompletionReward(active.data.size, prevStars, stars)
+        } else {
+            ScoringEngine.calculateCoinReward(active.data.mode, active.data.size, stars)
+        }
         val failKey = "${active.data.mode}_${active.data.levelNumber}"
-
         val shareCard = if (active.data.mode == GameMode.DAILY) {
             val todayIso = LocalDate.now().toString()
             val yesterdayIso = LocalDate.now().minusDays(1).toString()
-            val p = _uiState.value.progress
             val projectedStreak = when {
-                p.lastDailyCompletedIso == todayIso -> p.dailyStreak.coerceAtLeast(1)
-                p.lastDailyCompletedIso == yesterdayIso -> p.dailyStreak + 1
+                progSnapshot.lastDailyCompletedIso == todayIso -> progSnapshot.dailyStreak.coerceAtLeast(1)
+                progSnapshot.lastDailyCompletedIso == yesterdayIso -> progSnapshot.dailyStreak + 1
                 else -> 1
             }
             ScoringEngine.buildDailyShareCard(
@@ -578,38 +777,33 @@ class SlipPathViewModel(
             )
         } else null
 
-        _uiState.update {
-            it.copy(
-                activeLevel = active.copy(
-                    lastCoinsEarned = coins,
-                    lastStarsEarned = stars,
-                    shareCardText = shareCard
-                ),
-                overlay = GameplayOverlay.LEVEL_COMPLETE
-            )
-        }
-
+        val clearing = active.copy(isLevelClearing = true)
+        _uiState.update { it.copy(activeLevel = clearing) }
         _events.tryEmit(SlipPathEvent.LevelFinishedForAds(active.data.mode, active.data.levelNumber))
 
-        viewModelScope.launch {
+        clearFinaleJob = viewModelScope.launch {
+            var isNewDailyBest = false
+            // Persist immediately so closing the app during the 480ms finale never loses rewards.
             when (active.data.mode) {
                 GameMode.CLASSIC -> {
-                    repository.clearSession(GameMode.CLASSIC)
+                    if (!active.isReplay) {
+                        repository.clearSession(GameMode.CLASSIC)
+                    }
                     repository.update { p ->
-                        val prevStars = p.levelStars[active.data.levelNumber] ?: 0
-                        val updatedStars = p.levelStars + (active.data.levelNumber to maxOf(prevStars, stars))
-                        val nextLvl = active.data.levelNumber + 1
+                        val existingStars = p.levelStars[active.data.levelNumber] ?: 0
+                        val updatedStars = p.levelStars + (active.data.levelNumber to maxOf(existingStars, stars))
+                        val nextLvl = if (active.isReplay) p.currentClassicLevel else active.data.levelNumber + 1
                         p.copy(
                             coins = p.coins + coins,
                             currentClassicLevel = nextLvl,
-                            highestClassicLevel = maxOf(p.highestClassicLevel, nextLvl),
+                            highestClassicLevel = maxOf(p.highestClassicLevel, active.data.levelNumber + 1),
                             levelStars = updatedStars,
                             consecutiveFailures = p.consecutiveFailures - failKey
                         )
                     }
                 }
                 GameMode.DAILY -> {
-                    repository.recordDailyCompletion(
+                    isNewDailyBest = repository.recordDailyCompletion(
                         today = LocalDate.now(),
                         elapsedSeconds = active.elapsedSeconds,
                         shareCard = shareCard.orEmpty(),
@@ -625,21 +819,39 @@ class SlipPathViewModel(
                     }
                 }
             }
+
+            delay(480L)
+            _uiState.update { current ->
+                val live = current.activeLevel ?: return@update current
+                current.copy(
+                    activeLevel = live.copy(
+                        lastCoinsEarned = coins,
+                        lastStarsEarned = stars,
+                        isNewDailyBest = isNewDailyBest,
+                        shareCardText = shareCard
+                    ),
+                    overlay = GameplayOverlay.LEVEL_COMPLETE
+                )
+            }
         }
     }
 
     fun onNextLevelAfterComplete() {
         val active = _uiState.value.activeLevel ?: return
         when (active.data.mode) {
-            GameMode.CLASSIC -> generateAndStart(GameMode.CLASSIC, active.data.levelNumber + 1, active.data.levelNumber + 1)
-            GameMode.ZEN -> generateAndStart(GameMode.ZEN, active.data.levelNumber + 1, active.data.levelNumber + 1)
+            GameMode.CLASSIC -> {
+                val nextNum = active.data.levelNumber + 1
+                val isReplay = nextNum < _uiState.value.progress.highestClassicLevel
+                generateAndStart(GameMode.CLASSIC, nextNum, nextNum, isReplay = isReplay)
+            }
+            GameMode.ZEN -> generateAndStart(GameMode.ZEN, active.data.levelNumber + 1, active.data.levelNumber + 1, isReplay = false)
             GameMode.DAILY -> goHome()
         }
     }
 
     fun claimDoubleCoinsBonus() {
         val active = _uiState.value.activeLevel ?: return
-        if (active.doubleCoinsClaimed) return
+        if (active.doubleCoinsClaimed || active.lastCoinsEarned <= 0) return
         val bonus = active.lastCoinsEarned
         _uiState.update {
             it.copy(activeLevel = active.copy(doubleCoinsClaimed = true, lastCoinsEarned = bonus * 2))
@@ -647,13 +859,13 @@ class SlipPathViewModel(
         viewModelScope.launch {
             repository.update { it.copy(coins = it.coins + bonus) }
         }
-        _events.tryEmit(SlipPathEvent.ShowMessage("+$bonus bonus coins added!"))
+        _events.tryEmit(SlipPathEvent.ShowMessage(R.string.msg_bonus_coins, listOf(bonus)))
     }
 
     fun useHint(view: View? = null) {
         val state = _uiState.value
         val active = state.activeLevel ?: return
-        if (state.overlay != GameplayOverlay.NONE) return
+        if (state.overlay != GameplayOverlay.NONE || active.isLevelClearing) return
         soundEngine.playTap(view)
 
         if (state.progress.hints <= 0) {
@@ -663,13 +875,10 @@ class SlipPathViewModel(
 
         val hintId = RayTracer.findNextHintTileId(active.data.size, active.tiles, active.data.portals)
         if (hintId == null) {
-            _events.tryEmit(SlipPathEvent.ShowMessage("Try Shuffle to open a new path"))
+            _events.tryEmit(SlipPathEvent.ShowMessage(R.string.msg_try_shuffle))
             return
         }
-        val tile = active.tiles.firstOrNull { it.id == hintId } ?: return
-        val groupIds = RayTracer.getTileGroup(tile, active.tiles).map { it.id }.toSet()
-
-        _uiState.update { it.copy(activeLevel = active.copy(hintTileIds = groupIds)) }
+        applyHintHighlight(active, hintId)
         viewModelScope.launch {
             repository.update { it.copy(hints = (it.hints - 1).coerceAtLeast(0)) }
         }
@@ -680,16 +889,35 @@ class SlipPathViewModel(
         val active = _uiState.value.activeLevel ?: return
         val hintId = RayTracer.findNextHintTileId(active.data.size, active.tiles, active.data.portals)
         if (hintId != null) {
-            val tile = active.tiles.firstOrNull { it.id == hintId }
-            val ids = tile?.let { RayTracer.getTileGroup(it, active.tiles).map { g -> g.id }.toSet() } ?: emptySet()
-            _uiState.update { it.copy(activeLevel = active.copy(hintTileIds = ids)) }
-            _events.tryEmit(SlipPathEvent.ShowMessage("Next clear arrow highlighted!"))
+            applyHintHighlight(active, hintId)
+            _events.tryEmit(SlipPathEvent.ShowMessage(R.string.msg_hint_highlighted))
+        }
+    }
+
+    private fun applyHintHighlight(active: ActiveLevelState, hintId: Int) {
+        val tile = active.tiles.firstOrNull { it.id == hintId } ?: return
+        val group = RayTracer.getTileGroup(tile, active.tiles)
+        val groupIds = group.map { it.id }.toSet()
+        val portalMap = RayTracer.buildPortalMap(active.data.portals)
+        val eval = RayTracer.evaluateGroup(active.data.size, group, active.tiles, portalMap)
+        val palette = _uiState.value.activePalette
+        val nowNanos = System.nanoTime()
+        val rays = group.mapNotNull { t ->
+            eval[t.id]?.takeIf { it.segments.isNotEmpty() }?.let { r ->
+                HintRayAnim(segments = r.segments, color = palette.colorFor(t.direction), startNanos = nowNanos)
+            }
+        }
+        _uiState.update {
+            it.copy(
+                activeLevel = active.copy(hintTileIds = groupIds),
+                hintRays = rays
+            )
         }
     }
 
     fun useUndo(view: View? = null) {
         val active = _uiState.value.activeLevel ?: return
-        if (active.undosLeft <= 0 || active.undoStack.isEmpty()) return
+        if (active.isLevelClearing || active.undosLeft <= 0 || active.undoStack.isEmpty()) return
         soundEngine.playTap(view)
         val snap = active.undoStack.last()
         _uiState.update {
@@ -697,11 +925,13 @@ class SlipPathViewModel(
                 activeLevel = active.copy(
                     tiles = snap.tiles,
                     movesTaken = snap.movesTaken,
+                    score = snap.score,
                     undoStack = active.undoStack.dropLast(1),
                     undosLeft = active.undosLeft - 1,
                     hintTileIds = emptySet(),
                     combo = 0
-                )
+                ),
+                hintRays = emptyList()
             )
         }
         persistActiveSession()
@@ -709,7 +939,7 @@ class SlipPathViewModel(
 
     fun useShuffle(view: View? = null) {
         val active = _uiState.value.activeLevel ?: return
-        if (active.shufflesLeft <= 0) return
+        if (active.isLevelClearing || active.shufflesLeft <= 0) return
         soundEngine.playTap(view)
 
         val expectedMode = active.data.mode
@@ -732,6 +962,7 @@ class SlipPathViewModel(
                     val live = current.activeLevel
                     if (live == null ||
                         current.overlay != GameplayOverlay.NONE ||
+                        live.isLevelClearing ||
                         live.data.mode != expectedMode ||
                         live.data.levelNumber != expectedLevel ||
                         live.movesTaken != expectedMoves ||
@@ -746,16 +977,17 @@ class SlipPathViewModel(
                                 shufflesLeft = live.shufflesLeft - 1,
                                 hintTileIds = emptySet(),
                                 undoStack = emptyList()
-                            )
+                            ),
+                            hintRays = emptyList()
                         )
                     }
                 }
                 if (applied) {
                     persistActiveSession()
-                    _events.tryEmit(SlipPathEvent.ShowMessage("Arrows reshuffled — guaranteed solvable!"))
+                    _events.tryEmit(SlipPathEvent.ShowMessage(R.string.msg_reshuffled))
                 }
             } else {
-                _events.tryEmit(SlipPathEvent.ShowMessage("Try clearing a blocker first"))
+                _events.tryEmit(SlipPathEvent.ShowMessage(R.string.msg_clear_blocker_first))
             }
         }
     }
@@ -763,10 +995,10 @@ class SlipPathViewModel(
     fun onShieldButtonTapped(view: View? = null) {
         val state = _uiState.value
         val active = state.activeLevel ?: return
-        if (state.overlay != GameplayOverlay.NONE) return
+        if (state.overlay != GameplayOverlay.NONE || active.isLevelClearing) return
         soundEngine.playTap(view)
         if (active.data.mode == GameMode.ZEN) {
-            _events.tryEmit(SlipPathEvent.ShowMessage("Zen Mode already has unlimited hearts"))
+            _events.tryEmit(SlipPathEvent.ShowMessage(R.string.msg_zen_unlimited))
             return
         }
         if (state.progress.shields > 0) {
@@ -776,7 +1008,7 @@ class SlipPathViewModel(
             viewModelScope.launch {
                 repository.update { it.copy(shields = (it.shields - 1).coerceAtLeast(0)) }
             }
-            _events.tryEmit(SlipPathEvent.ShowMessage("Shield equipped — next slip blocked!"))
+            _events.tryEmit(SlipPathEvent.ShowMessage(R.string.msg_shield_equipped))
             persistActiveSession()
         } else {
             _uiState.update { it.copy(overlay = GameplayOverlay.REWARDED_PROMPT_SHIELD) }
@@ -795,7 +1027,7 @@ class SlipPathViewModel(
                 )
             )
         }
-        _events.tryEmit(SlipPathEvent.ShowMessage("+1 Shield equipped!"))
+        _events.tryEmit(SlipPathEvent.ShowMessage(R.string.msg_shield_granted))
         persistActiveSession()
     }
 
@@ -825,10 +1057,12 @@ class SlipPathViewModel(
                 )
             }
         }
-        generateAndStart(GameMode.CLASSIC, nextLvl, nextLvl)
+        generateAndStart(GameMode.CLASSIC, nextLvl, nextLvl, isReplay = false)
     }
 
     fun requestResetConfirmation() {
+        val active = _uiState.value.activeLevel ?: return
+        if (active.isLevelClearing) return
         _uiState.update { it.copy(overlay = GameplayOverlay.CONFIRM_RESET) }
     }
 
@@ -838,19 +1072,27 @@ class SlipPathViewModel(
 
     fun restartCurrentLevel() {
         val active = _uiState.value.activeLevel ?: return
+        clearFinaleJob?.cancel()
+        clearFinaleJob = null
         _uiState.update {
             it.copy(
                 overlay = GameplayOverlay.NONE,
                 activeLevel = ActiveLevelState(
                     data = active.data,
                     tiles = active.data.initialTiles,
-                    heartsRemaining = if (active.data.mode == GameMode.ZEN) 99 else 3
+                    heartsRemaining = if (active.data.mode == GameMode.ZEN) 99 else 3,
+                    isReplay = active.isReplay,
+                    levelSpawnNanos = System.nanoTime()
                 ),
                 flyingAnims = emptyList(),
                 nudgeAnims = emptyList(),
                 blockedRays = emptyList(),
+                hintRays = emptyList(),
                 particles = emptyList(),
                 flashes = emptyList(),
+                thawPops = emptyList(),
+                recoilAnim = null,
+                trayRipple = null,
                 popups = emptyList()
             )
         }
@@ -872,9 +1114,12 @@ class SlipPathViewModel(
 
     fun previewMusicVolume(volume: Float) {
         val clamped = volume.coerceIn(0f, 1f)
+        lastPreviewMusicVolume = clamped
+        val prog = _uiState.value.progress
+        lastMusicSettings = Triple(prog.selectedThemeId, prog.musicEnabled, clamped)
         musicEngine.applySettings(
-            themeId = _uiState.value.progress.selectedThemeId,
-            enabled = _uiState.value.progress.musicEnabled,
+            themeId = prog.selectedThemeId,
+            enabled = prog.musicEnabled,
             volume = clamped
         )
         _uiState.update {
@@ -882,11 +1127,13 @@ class SlipPathViewModel(
         }
     }
 
-    fun commitMusicVolume(volume: Float) {
-        val clamped = volume.coerceIn(0f, 1f)
+    fun commitMusicVolume() {
+        val clamped = lastPreviewMusicVolume.coerceIn(0f, 1f)
+        val prog = _uiState.value.progress
+        lastMusicSettings = Triple(prog.selectedThemeId, prog.musicEnabled, clamped)
         musicEngine.applySettings(
-            themeId = _uiState.value.progress.selectedThemeId,
-            enabled = _uiState.value.progress.musicEnabled,
+            themeId = prog.selectedThemeId,
+            enabled = prog.musicEnabled,
             volume = clamped
         )
         viewModelScope.launch {
@@ -914,6 +1161,10 @@ class SlipPathViewModel(
         _uiState.update { it.copy(showThemesSheet = visible) }
     }
 
+    fun setLevelSelectSheetVisible(visible: Boolean) {
+        _uiState.update { it.copy(showLevelSelectSheet = visible) }
+    }
+
     fun setSettingsDialogVisible(visible: Boolean) {
         _uiState.update { it.copy(showSettingsDialog = visible) }
     }
@@ -922,16 +1173,18 @@ class SlipPathViewModel(
         viewModelScope.launch {
             val ok = repository.unlockAndSelectTheme(palette.id, palette.cost)
             if (ok) {
-                _events.tryEmit(SlipPathEvent.ShowMessage("${palette.name} equipped"))
+                _events.tryEmit(SlipPathEvent.ShowMessage(R.string.msg_theme_equipped, listOf(palette.name)))
             } else {
-                _events.tryEmit(SlipPathEvent.ShowMessage("Need ${palette.cost} coins to unlock ${palette.name}"))
+                _events.tryEmit(
+                    SlipPathEvent.ShowMessage(R.string.msg_theme_need_coins, listOf(palette.cost, palette.name))
+                )
             }
         }
     }
 
     private fun persistActiveSession() {
         val active = _uiState.value.activeLevel ?: return
-        if (active.data.mode == GameMode.ZEN || active.tiles.isEmpty()) return
+        if (active.data.mode == GameMode.ZEN || active.isReplay || active.tiles.isEmpty()) return
         val session = SavedLevelSession(
             mode = active.data.mode,
             levelNumber = active.data.levelNumber,
@@ -961,6 +1214,7 @@ class SlipPathViewModel(
 
     override fun onCleared() {
         levelGenJob?.cancel()
+        clearFinaleJob?.cancel()
         persistActiveSession()
         stopTimer()
         super.onCleared()

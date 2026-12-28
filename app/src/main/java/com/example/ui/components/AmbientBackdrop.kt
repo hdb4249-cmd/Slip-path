@@ -23,7 +23,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.platform.LocalContext
 import com.example.ui.theme.LocalSlipPathPalette
 import kotlin.math.PI
 import kotlin.math.cos
@@ -55,21 +54,7 @@ fun AmbientBackdrop(
     content: @Composable () -> Unit
 ) {
     val palette = LocalSlipPathPalette.current
-    val context = LocalContext.current
-
-    val animationsEnabled = remember(context) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            ValueAnimator.areAnimatorsEnabled()
-        } else {
-            runCatching {
-                Settings.Global.getFloat(
-                    context.contentResolver,
-                    Settings.Global.ANIMATOR_DURATION_SCALE,
-                    1f
-                ) > 0f
-            }.getOrDefault(true)
-        }
-    }
+    val animationsEnabled = rememberAnimationsEnabled()
 
     val shouldAnimate = animate && animationsEnabled
 

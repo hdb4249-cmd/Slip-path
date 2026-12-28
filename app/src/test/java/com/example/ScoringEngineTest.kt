@@ -81,4 +81,14 @@ class ScoringEngineTest {
         assertTrue(share.contains("00:42"))
         assertTrue(share.contains("Streak: 4"))
     }
+
+    @Test
+    fun calculateClassicCompletionReward_awardsOnlyNewlyEarnedStarsOnReplay() {
+        val full = ScoringEngine.calculateCoinReward(GameMode.CLASSIC, boardSize = 6, stars = 2)
+        assertEquals(full, ScoringEngine.calculateClassicCompletionReward(boardSize = 6, previousStars = 0, earnedStars = 2))
+        assertEquals(20, ScoringEngine.calculateClassicCompletionReward(boardSize = 6, previousStars = 1, earnedStars = 3))
+        assertEquals(10, ScoringEngine.calculateClassicCompletionReward(boardSize = 6, previousStars = 2, earnedStars = 3))
+        assertEquals(0, ScoringEngine.calculateClassicCompletionReward(boardSize = 6, previousStars = 3, earnedStars = 3))
+        assertEquals(0, ScoringEngine.calculateClassicCompletionReward(boardSize = 6, previousStars = 2, earnedStars = 1))
+    }
 }

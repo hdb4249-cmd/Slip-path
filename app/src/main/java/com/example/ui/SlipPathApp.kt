@@ -3,6 +3,12 @@ package com.example.ui
 import android.app.Activity
 import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -15,9 +21,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -28,6 +37,7 @@ import com.example.ads.AdManager
 import com.example.domain.GameMode
 import com.example.ui.screens.GameplayScreen
 import com.example.ui.screens.HomeScreen
+import com.example.ui.screens.LevelSelectSheet
 import com.example.ui.screens.SettingsDialog
 import com.example.ui.screens.ThemesSheet
 import com.example.ui.theme.SlipPathTheme
@@ -46,10 +56,19 @@ fun SlipPathApp(
     val privacyOptionsRequired by adManager.isPrivacyOptionsRequired.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
 
     val adUnavailableMsg = stringResource(R.string.ad_unavailable_message)
     val dailyCopiedMsg = stringResource(R.string.daily_result_copied)
     val lifecycleOwner = LocalLifecycleOwner.current
+
+    var isTransitioningNext by remember { mutableStateOf(false) }
+
+    LaunchedEffect(state.route, state.isLoadingLevel, state.overlay) {
+        if (!state.isLoadingLevel && (state.route == ScreenRoute.HOME || state.overlay != com.example.ui.viewmodel.GameplayOverlay.LEVEL_COMPLETE)) {
+            isTransitioningNext = false
+        }
+    }
 
     DisposableEffect(lifecycleOwner, viewModel) {
         val observer = LifecycleEventObserver { _, event ->
@@ -66,7 +85,14 @@ fun SlipPathApp(
     LaunchedEffect(viewModel) {
         viewModel.events.collect { event ->
             when (event) {
-                is SlipPathEvent.ShowMessage -> snackbarHostState.showSnackbar(event.message)
+                is SlipPathEvent.ShowMessage -> {
+                    val formatted = if (event.args.isEmpty()) {
+                        context.getString(event.resId)
+                    } else {
+                        context.getString(event.resId, *event.args.toTypedArray())
+                    }
+                    snackbarHostState.showSnackbar(formatted)
+                }
                 is SlipPathEvent.LevelFinishedForAds -> {
                     if (event.mode == GameMode.CLASSIC || event.mode == GameMode.ZEN) {
                         adManager.recordLevelCompleted()
@@ -76,7 +102,6 @@ fun SlipPathApp(
         }
     }
 
-    // Back press on gameplay returns cleanly to Home (never triggers an interstitial)
     BackHandler(enabled = state.route == ScreenRoute.GAMEPLAY) {
         viewModel.goHome()
     }
@@ -97,99 +122,122 @@ fun SlipPathApp(
                     .fillMaxSize()
                     .padding(innerPadding)
             ) {
-                when (state.route) {
-                    ScreenRoute.HOME -> HomeScreen(
-                        state = state,
-                        adManager = adManager,
-                        onPlayClassic = { viewModel.startClassic() },
-                        onPlayDaily = { viewModel.startDaily() },
-                        onPlayZen = { viewModel.startZen() },
-                        onOpenThemes = { viewModel.setThemesSheetVisible(true) },
-                        onOpenSettings = { viewModel.setSettingsDialogVisible(true) },
-                        onToggleSound = { viewModel.toggleSound() },
-                        onToggleMusic = { viewModel.toggleMusic() },
-                        onMotifTap = { v -> viewModel.playMotifChime(v) }
-                    )
+                AnimatedContent(
+                    targetState = state.route,
+                    transitionSpec = {
+                        (fadeIn(tween(240)) + scaleIn(initialScale = 0.97f, animationSpec = tween(240))) togetherWith
+                            fadeOut(tween(180))
+                    },
+                    label = "route_transition"
+                ) { route ->
+                    when (route) {
+                        ScreenRoute.HOME -> HomeScreen(
+                            state = state,
+                            adManager = adManager,
+                            onPlayClassic = { viewModel.startClassic() },
+                            onPlayDaily = { viewModel.startDaily() },
+                            onPlayZen = { viewModel.startZen() },
+                            onOpenLevels = { viewModel.setLevelSelectSheetVisible(true) },
+                            onOpenThemes = { viewModel.setThemesSheetVisible(true) },
+                            onOpenSettings = { viewModel.setSettingsDialogVisible(true) },
+                            onToggleSound = { viewModel.toggleSound() },
+                            onToggleMusic = { viewModel.toggleMusic() },
+                            onMotifTap = { v -> viewModel.playMotifChime(v) }
+                        )
 
-                    ScreenRoute.GAMEPLAY -> GameplayScreen(
-                        state = state,
-                        adManager = adManager,
-                        onGoHome = { viewModel.goHome() },
-                        onToggleSound = { viewModel.toggleSound() },
-                        onToggleMusic = { viewModel.toggleMusic() },
-                        onTileTap = { tile, v -> viewModel.onTileTapped(tile, v) },
-                        onHint = { v -> viewModel.useHint(v) },
-                        onUndo = { v -> viewModel.useUndo(v) },
-                        onShuffle = { v -> viewModel.useShuffle(v) },
-                        onShield = { v -> viewModel.onShieldButtonTapped(v) },
-                        onRequestReset = { viewModel.requestResetConfirmation() },
-                        onConfirmReset = { viewModel.restartCurrentLevel() },
-                        onDismissOverlay = { viewModel.dismissOverlay() },
-                        onNextLevel = {
-                            val active = state.activeLevel
-                            if (active != null && (active.data.mode == GameMode.CLASSIC || active.data.mode == GameMode.ZEN)) {
-                                adManager.maybeShowInterstitial(
-                                    activity = activity,
-                                    completedLevelNumber = active.data.levelNumber
-                                ) {
+                        ScreenRoute.GAMEPLAY -> GameplayScreen(
+                            state = state,
+                            adManager = adManager,
+                            onGoHome = { viewModel.goHome() },
+                            onToggleSound = { viewModel.toggleSound() },
+                            onToggleMusic = { viewModel.toggleMusic() },
+                            onHoldPreviewStart = { v -> viewModel.playHoldTick(v) },
+                            onTileTap = { tile, v -> viewModel.onTileTapped(tile, v) },
+                            onHint = { v -> viewModel.useHint(v) },
+                            onUndo = { v -> viewModel.useUndo(v) },
+                            onShuffle = { v -> viewModel.useShuffle(v) },
+                            onShield = { v -> viewModel.onShieldButtonTapped(v) },
+                            onRequestReset = { viewModel.requestResetConfirmation() },
+                            onConfirmReset = { viewModel.restartCurrentLevel() },
+                            onDismissOverlay = { viewModel.dismissOverlay() },
+                            onNextLevel = {
+                                if (state.isLoadingLevel || isTransitioningNext) return@GameplayScreen
+                                isTransitioningNext = true
+                                val active = state.activeLevel
+                                if (active != null && (active.data.mode == GameMode.CLASSIC || active.data.mode == GameMode.ZEN)) {
+                                    adManager.maybeShowInterstitial(
+                                        activity = activity,
+                                        completedLevelNumber = active.data.levelNumber
+                                    ) {
+                                        viewModel.onNextLevelAfterComplete()
+                                    }
+                                } else {
                                     viewModel.onNextLevelAfterComplete()
                                 }
-                            } else {
-                                viewModel.onNextLevelAfterComplete()
+                            },
+                            onWatchAdHint = {
+                                adManager.showRewarded(
+                                    activity = activity,
+                                    onRewardEarned = { viewModel.grantHintFromAd() },
+                                    onUnavailable = {
+                                        viewModel.dismissOverlay()
+                                        scope.launch { snackbarHostState.showSnackbar(adUnavailableMsg) }
+                                    }
+                                )
+                            },
+                            onWatchAdShield = {
+                                adManager.showRewarded(
+                                    activity = activity,
+                                    onRewardEarned = { viewModel.grantShieldOrHeartFromAd() },
+                                    onUnavailable = {
+                                        viewModel.dismissOverlay()
+                                        scope.launch { snackbarHostState.showSnackbar(adUnavailableMsg) }
+                                    }
+                                )
+                            },
+                            onWatchAdRevive = {
+                                adManager.showRewarded(
+                                    activity = activity,
+                                    onRewardEarned = { viewModel.reviveWithAd() },
+                                    onUnavailable = {
+                                        scope.launch { snackbarHostState.showSnackbar(adUnavailableMsg) }
+                                    }
+                                )
+                            },
+                            onWatchAdSkip = {
+                                adManager.showRewarded(
+                                    activity = activity,
+                                    onRewardEarned = { viewModel.skipLevelWithAd() },
+                                    onUnavailable = {
+                                        scope.launch { snackbarHostState.showSnackbar(adUnavailableMsg) }
+                                    }
+                                )
+                            },
+                            onWatchAdDoubleCoins = {
+                                adManager.showRewarded(
+                                    activity = activity,
+                                    onRewardEarned = { viewModel.claimDoubleCoinsBonus() },
+                                    onUnavailable = {
+                                        scope.launch { snackbarHostState.showSnackbar(adUnavailableMsg) }
+                                    }
+                                )
+                            },
+                            onShareCopied = {
+                                if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.S_V2) {
+                                    scope.launch { snackbarHostState.showSnackbar(dailyCopiedMsg) }
+                                }
                             }
-                        },
-                        onWatchAdHint = {
-                            adManager.showRewarded(
-                                activity = activity,
-                                onRewardEarned = { viewModel.grantHintFromAd() },
-                                onUnavailable = {
-                                    viewModel.dismissOverlay()
-                                    scope.launch { snackbarHostState.showSnackbar(adUnavailableMsg) }
-                                }
-                            )
-                        },
-                        onWatchAdShield = {
-                            adManager.showRewarded(
-                                activity = activity,
-                                onRewardEarned = { viewModel.grantShieldOrHeartFromAd() },
-                                onUnavailable = {
-                                    viewModel.dismissOverlay()
-                                    scope.launch { snackbarHostState.showSnackbar(adUnavailableMsg) }
-                                }
-                            )
-                        },
-                        onWatchAdRevive = {
-                            adManager.showRewarded(
-                                activity = activity,
-                                onRewardEarned = { viewModel.reviveWithAd() },
-                                onUnavailable = {
-                                    scope.launch { snackbarHostState.showSnackbar(adUnavailableMsg) }
-                                }
-                            )
-                        },
-                        onWatchAdSkip = {
-                            adManager.showRewarded(
-                                activity = activity,
-                                onRewardEarned = { viewModel.skipLevelWithAd() },
-                                onUnavailable = {
-                                    scope.launch { snackbarHostState.showSnackbar(adUnavailableMsg) }
-                                }
-                            )
-                        },
-                        onWatchAdDoubleCoins = {
-                            adManager.showRewarded(
-                                activity = activity,
-                                onRewardEarned = { viewModel.claimDoubleCoinsBonus() },
-                                onUnavailable = {
-                                    scope.launch { snackbarHostState.showSnackbar(adUnavailableMsg) }
-                                }
-                            )
-                        },
-                        onShareCopied = {
-                            if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.S_V2) {
-                                scope.launch { snackbarHostState.showSnackbar(dailyCopiedMsg) }
-                            }
-                        }
+                        )
+                    }
+                }
+
+                if (state.showLevelSelectSheet) {
+                    LevelSelectSheet(
+                        highestClassicLevel = state.progress.highestClassicLevel,
+                        currentClassicLevel = state.progress.currentClassicLevel,
+                        levelStars = state.progress.levelStars,
+                        onSelectLevel = { lvl -> viewModel.startClassicLevel(lvl) },
+                        onDismiss = { viewModel.setLevelSelectSheetVisible(false) }
                     )
                 }
 
@@ -214,7 +262,7 @@ fun SlipPathApp(
                         onToggleSound = { viewModel.toggleSound() },
                         onToggleMusic = { viewModel.toggleMusic() },
                         onMusicVolumeChange = { viewModel.previewMusicVolume(it) },
-                        onMusicVolumeCommit = { viewModel.commitMusicVolume(it) },
+                        onMusicVolumeCommit = { viewModel.commitMusicVolume() },
                         onToggleHaptics = { viewModel.toggleHaptics() },
                         onToggleColorBlindCues = { viewModel.toggleColorBlindCues() },
                         onOpenPrivacyOptions = {

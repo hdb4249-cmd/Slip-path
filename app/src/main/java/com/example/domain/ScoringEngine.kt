@@ -63,6 +63,17 @@ object ScoringEngine {
         return base + starBonus + modeBonus
     }
 
+    /**
+     * Awards full coins on first clear, and only +10 per newly earned star on Classic replays.
+     */
+    fun calculateClassicCompletionReward(boardSize: Int, previousStars: Int, earnedStars: Int): Int {
+        if (previousStars <= 0) {
+            return calculateCoinReward(GameMode.CLASSIC, boardSize, earnedStars)
+        }
+        val deltaStars = (earnedStars.coerceIn(1, 3) - previousStars.coerceIn(0, 3)).coerceAtLeast(0)
+        return deltaStars * 10
+    }
+
     fun formatDuration(totalSeconds: Int): String {
         val safe = totalSeconds.coerceAtLeast(0)
         val minutes = safe / 60

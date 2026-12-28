@@ -78,7 +78,7 @@ fun ThemesSheet(
                     color = palette.onBackground
                 )
                 Text(
-                    text = "$coins Coins",
+                    text = stringResource(R.string.coins_amount, coins),
                     style = MaterialTheme.typography.titleMedium,
                     color = palette.warningText
                 )
@@ -148,13 +148,13 @@ fun ThemesSheet(
                         if (isSelected) {
                             Icon(
                                 imageVector = Icons.Rounded.Check,
-                                contentDescription = "Selected",
+                                contentDescription = stringResource(R.string.theme_selected),
                                 tint = palette.primary,
                                 modifier = Modifier.size(24.dp)
                             )
                         } else if (isUnlocked) {
                             Text(
-                                text = "Use",
+                                text = stringResource(R.string.theme_use),
                                 style = MaterialTheme.typography.labelLarge,
                                 color = palette.primary
                             )
@@ -165,7 +165,7 @@ fun ThemesSheet(
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Lock,
-                                    contentDescription = "Locked",
+                                    contentDescription = stringResource(R.string.theme_locked),
                                     tint = palette.onMuted,
                                     modifier = Modifier.size(16.dp)
                                 )

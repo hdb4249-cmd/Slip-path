@@ -135,7 +135,8 @@ object LevelGenerator {
                 maskCells = maskCells,
                 rng = rng,
                 requireNonTrivial = (attempt < 90),
-                requirePortalEngagement = (attempt < 45)
+                requirePortalEngagement = (attempt < 45),
+                requireImmediatePortal = (attempt < 25)
             )
             if (candidate != null) return candidate
         }
@@ -152,7 +153,8 @@ object LevelGenerator {
                 maskCells = maskCells,
                 rng = fallbackRng,
                 requireNonTrivial = false,
-                requirePortalEngagement = false
+                requirePortalEngagement = false,
+                requireImmediatePortal = false
             )
         )
     }
@@ -262,7 +264,8 @@ object LevelGenerator {
         maskCells: List<CellPos>,
         rng: SeededRandom,
         requireNonTrivial: Boolean,
-        requirePortalEngagement: Boolean
+        requirePortalEngagement: Boolean,
+        requireImmediatePortal: Boolean
     ): LevelData? {
         val portals = pickPortals(spec.size, maskCells, rng, spec.portalCount)
         val portalMap = RayTracer.buildPortalMap(portals)
@@ -381,8 +384,9 @@ object LevelGenerator {
         }
 
         if (spec.portalCount > 0 && requireNonTrivial && requirePortalEngagement) {
+            val occupiedForCheck = if (requireImmediatePortal) placed else emptyMap()
             val anyUsesPortal = tiles.any { tile ->
-                RayTracer.traceRay(spec.size, tile.pos, tile.direction, placed, portalMap)
+                RayTracer.traceRay(spec.size, tile.pos, tile.direction, occupiedForCheck, portalMap)
                     .usedPortalIds.isNotEmpty()
             }
             if (!anyUsesPortal) return null

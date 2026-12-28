@@ -5,6 +5,11 @@ import android.content.ClipboardManager
 import android.content.Intent
 import android.view.View
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateIntAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -21,6 +26,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
@@ -50,15 +56,24 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameMillis
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
@@ -81,9 +96,11 @@ import com.example.ui.components.DockActionButton
 import com.example.ui.components.HudIconBadgeButton
 import com.example.ui.components.SlipPathBoardCanvas
 import com.example.ui.theme.LocalSlipPathPalette
+import com.example.ui.theme.SlipPathPalettes
 import com.example.ui.viewmodel.ActiveLevelState
 import com.example.ui.viewmodel.GameplayOverlay
 import com.example.ui.viewmodel.SlipPathUiState
+import kotlinx.coroutines.delay
 
 @Composable
 fun GameplayScreen(
@@ -92,6 +109,7 @@ fun GameplayScreen(
     onGoHome: () -> Unit,
     onToggleSound: () -> Unit,
     onToggleMusic: () -> Unit,
+    onHoldPreviewStart: (View) -> Unit,
     onTileTap: (Tile, View) -> Unit,
     onHint: (View) -> Unit,
     onUndo: (View) -> Unit,
@@ -145,6 +163,7 @@ fun GameplayScreen(
                         BoardArea(
                             state = state,
                             active = active,
+                            onHoldPreviewStart = { onHoldPreviewStart(view) },
                             onTileTap = { tile -> onTileTap(tile, view) }
                         )
                     }
@@ -209,6 +228,7 @@ fun GameplayScreen(
                             BoardArea(
                                 state = state,
                                 active = active,
+                                onHoldPreviewStart = { onHoldPreviewStart(view) },
                                 onTileTap = { tile -> onTileTap(tile, view) }
                             )
                         }
@@ -239,6 +259,8 @@ fun GameplayScreen(
         GameplayOverlay.LEVEL_COMPLETE -> if (active != null) {
             LevelCompleteDialog(
                 active = active,
+                totalCoins = state.progress.coins,
+                unlockedThemeIds = state.progress.unlockedThemeIds,
                 onNext = onNextLevel,
                 onDoubleCoins = onWatchAdDoubleCoins,
                 onCopyShare = {
@@ -406,6 +428,11 @@ private fun GameplayTopHud(
                             )
                         }
                     }
+                    ComboRhythmMeter(
+                        combo = active.combo,
+                        lastClearTimeMs = active.lastClearTimeMs,
+                        isClearing = active.isLevelClearing
+                    )
                 }
             }
 
@@ -504,9 +531,57 @@ private fun GameplayTopHud(
 }
 
 @Composable
+private fun ComboRhythmMeter(
+    combo: Int,
+    lastClearTimeMs: Long,
+    isClearing: Boolean
+) {
+    val palette = LocalSlipPathPalette.current
+    var remainingFrac by remember(combo, lastClearTimeMs) {
+        mutableFloatStateOf(if (combo >= 1 && lastClearTimeMs > 0L && !isClearing) 1f else 0f)
+    }
+
+    LaunchedEffect(combo, lastClearTimeMs, isClearing) {
+        if (combo < 1 || lastClearTimeMs <= 0L || isClearing) {
+            remainingFrac = 0f
+            return@LaunchedEffect
+        }
+        while (true) {
+            val elapsed = System.currentTimeMillis() - lastClearTimeMs
+            val frac = (1f - elapsed.toFloat() / ScoringEngine.COMBO_WINDOW_MS.toFloat()).coerceIn(0f, 1f)
+            remainingFrac = frac
+            if (frac <= 0f) break
+            withFrameMillis { }
+        }
+    }
+
+    if (remainingFrac > 0.01f) {
+        val barColor = if (remainingFrac < 0.25f) palette.warning else palette.primary
+        Box(
+            modifier = Modifier
+                .padding(top = 3.dp)
+                .width(96.dp)
+                .height(3.dp)
+                .clip(RoundedCornerShape(50))
+                .background(palette.outline.copy(alpha = 0.45f))
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(remainingFrac)
+                    .fillMaxHeight()
+                    .background(barColor, RoundedCornerShape(50))
+            )
+        }
+    } else {
+        Spacer(Modifier.height(6.dp))
+    }
+}
+
+@Composable
 private fun BoardArea(
     state: SlipPathUiState,
     active: ActiveLevelState,
+    onHoldPreviewStart: () -> Unit,
     onTileTap: (Tile) -> Unit
 ) {
     val palette = LocalSlipPathPalette.current
@@ -580,12 +655,18 @@ private fun BoardArea(
             hintTileIds = active.hintTileIds,
             onboardingTileId = onboardingStarterId,
             colorBlindCues = state.progress.colorBlindCuesEnabled,
+            levelSpawnNanos = active.levelSpawnNanos,
             flyingAnims = state.flyingAnims,
             nudgeAnims = state.nudgeAnims,
             blockedRays = state.blockedRays,
+            hintRays = state.hintRays,
             particles = state.particles,
             flashes = state.flashes,
+            thawPops = state.thawPops,
+            recoilAnim = state.recoilAnim,
+            trayRipple = state.trayRipple,
             popups = state.popups,
+            onHoldPreviewStart = onHoldPreviewStart,
             onTileTapped = onTileTap,
             modifier = Modifier
                 .fillMaxWidth()
@@ -610,7 +691,11 @@ private fun GameplayBottomDock(
         DockActionButton(
             icon = Icons.Rounded.Lightbulb,
             label = stringResource(R.string.action_hint),
-            subLabel = if (state.progress.hints > 0) "${state.progress.hints} left" else "Watch video",
+            subLabel = if (state.progress.hints > 0) {
+                stringResource(R.string.dock_left_count, state.progress.hints)
+            } else {
+                stringResource(R.string.dock_watch_video)
+            },
             accent = palette.warning,
             onClick = onHint,
             modifier = Modifier
@@ -620,7 +705,11 @@ private fun GameplayBottomDock(
         DockActionButton(
             icon = Icons.Rounded.Shield,
             label = stringResource(R.string.action_shield),
-            subLabel = if (state.progress.shields > 0) "${state.progress.shields} ready" else "+1 Heart/Ad",
+            subLabel = if (state.progress.shields > 0) {
+                stringResource(R.string.dock_ready_count, state.progress.shields)
+            } else {
+                stringResource(R.string.dock_shield_ad)
+            },
             accent = palette.arrowRight,
             onClick = onShield,
             modifier = Modifier
@@ -630,7 +719,7 @@ private fun GameplayBottomDock(
         DockActionButton(
             icon = Icons.Rounded.Refresh,
             label = stringResource(R.string.action_reset),
-            subLabel = "Restart",
+            subLabel = stringResource(R.string.dock_restart),
             accent = palette.onMuted,
             onClick = onRequestReset,
             modifier = Modifier
@@ -656,12 +745,41 @@ private fun TwistTag(label: String, color: Color) {
 @Composable
 private fun LevelCompleteDialog(
     active: ActiveLevelState,
+    totalCoins: Int,
+    unlockedThemeIds: Set<String>,
     onNext: () -> Unit,
     onDoubleCoins: () -> Unit,
     onCopyShare: () -> Unit,
     onSystemShare: () -> Unit
 ) {
     val palette = LocalSlipPathPalette.current
+    var showStar1 by remember { mutableStateOf(false) }
+    var showStar2 by remember { mutableStateOf(false) }
+    var showStar3 by remember { mutableStateOf(false) }
+    var coinsTarget by remember(active.lastCoinsEarned) { mutableStateOf(0) }
+
+    LaunchedEffect(active.lastStarsEarned, active.lastCoinsEarned) {
+        coinsTarget = active.lastCoinsEarned
+        delay(120L)
+        showStar1 = true
+        delay(160L)
+        showStar2 = true
+        delay(160L)
+        showStar3 = true
+    }
+
+    val animatedCoins by animateIntAsState(
+        targetValue = coinsTarget,
+        animationSpec = tween(durationMillis = 520),
+        label = "coin_countup"
+    )
+
+    val nextLockedTheme = remember(unlockedThemeIds) {
+        SlipPathPalettes.all
+            .filter { it.id !in unlockedThemeIds }
+            .minByOrNull { it.cost }
+    }
+
     Dialog(
         onDismissRequest = {},
         properties = DialogProperties(usePlatformDefaultWidth = false)
@@ -692,22 +810,97 @@ private fun LevelCompleteDialog(
                     color = palette.onBackground
                 )
 
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    for (i in 1..3) {
-                        Icon(
-                            imageVector = if (i <= active.lastStarsEarned) Icons.Rounded.Star else Icons.Rounded.StarOutline,
-                            contentDescription = null,
-                            tint = if (i <= active.lastStarsEarned) palette.warning else palette.outline,
-                            modifier = Modifier.size(36.dp)
+                if (active.data.mode == GameMode.DAILY && active.isNewDailyBest) {
+                    Surface(
+                        color = palette.warning.copy(alpha = 0.18f),
+                        shape = RoundedCornerShape(50),
+                        border = BorderStroke(1.dp, palette.warningText.copy(alpha = 0.6f))
+                    ) {
+                        Text(
+                            text = stringResource(R.string.new_best_badge),
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                            color = palette.warningText,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
                         )
                     }
                 }
 
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val starFlags = listOf(showStar1, showStar2, showStar3)
+                    for (i in 1..3) {
+                        val earned = i <= active.lastStarsEarned
+                        val revealed = starFlags[i - 1]
+                        val starScale by animateFloatAsState(
+                            targetValue = if (revealed && earned) 1f else if (revealed) 0.92f else 0.45f,
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioMediumBouncy,
+                                stiffness = Spring.StiffnessMediumLow
+                            ),
+                            label = "star_scale_$i"
+                        )
+                        Icon(
+                            imageVector = if (earned) Icons.Rounded.Star else Icons.Rounded.StarOutline,
+                            contentDescription = null,
+                            tint = if (earned) palette.warning else palette.outline,
+                            modifier = Modifier
+                                .size(38.dp)
+                                .scale(starScale)
+                        )
+                    }
+                }
+
+                val rewardText = when {
+                    active.isReplay && active.lastCoinsEarned > 0 ->
+                        "${ScoringEngine.formatDuration(active.elapsedSeconds)}  •  " +
+                            stringResource(R.string.replay_new_stars_bonus, animatedCoins)
+                    active.isReplay ->
+                        "${ScoringEngine.formatDuration(active.elapsedSeconds)}  •  " +
+                            stringResource(R.string.replay_no_new_coins)
+                    else ->
+                        "${ScoringEngine.formatDuration(active.elapsedSeconds)}  •  +$animatedCoins " +
+                            stringResource(R.string.coins_label)
+                }
                 Text(
-                    text = "${ScoringEngine.formatDuration(active.elapsedSeconds)}  •  +${active.lastCoinsEarned} Coins",
+                    text = rewardText,
                     style = MaterialTheme.typography.titleMedium,
-                    color = palette.primary
+                    color = palette.primary,
+                    textAlign = TextAlign.Center
                 )
+
+                if (nextLockedTheme != null) {
+                    val progressFrac = (totalCoins.toFloat() / nextLockedTheme.cost.coerceAtLeast(1)).coerceIn(0f, 1f)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(palette.card, RoundedCornerShape(14.dp))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = if (totalCoins >= nextLockedTheme.cost) {
+                                stringResource(R.string.theme_progress_ready, nextLockedTheme.name)
+                            } else {
+                                stringResource(
+                                    R.string.theme_progress_label,
+                                    nextLockedTheme.name,
+                                    totalCoins,
+                                    nextLockedTheme.cost
+                                )
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (totalCoins >= nextLockedTheme.cost) palette.success else palette.onMuted
+                        )
+                        LinearProgressIndicator(
+                            progress = { progressFrac },
+                            color = if (totalCoins >= nextLockedTheme.cost) palette.success else palette.primary,
+                            trackColor = palette.outline.copy(alpha = 0.5f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(50))
+                        )
+                    }
+                }
 
                 if (active.shareCardText != null) {
                     Surface(
@@ -747,7 +940,7 @@ private fun LevelCompleteDialog(
                     }
                 }
 
-                if (!active.doubleCoinsClaimed) {
+                if (!active.doubleCoinsClaimed && active.lastCoinsEarned > 0) {
                     OutlinedButton(
                         onClick = onDoubleCoins,
                         modifier = Modifier

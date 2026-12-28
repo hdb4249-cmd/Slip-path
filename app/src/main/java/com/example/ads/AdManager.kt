@@ -68,6 +68,7 @@ class AdManager(private val application: Application) :
     private var isLoadingAppOpen = false
     @Volatile private var isShowingFullScreenAd = false
     @Volatile private var isShowingConsentForm = false
+    @Volatile private var isAppInForeground = true
 
     private var interstitialRetryAttempt = 0
     private var rewardedRetryAttempt = 0
@@ -197,13 +198,13 @@ class AdManager(private val application: Application) :
         setRunnable: (Runnable) -> Unit,
         action: () -> Unit
     ) {
-        if (!_canRequestAds.value) return
+        if (!_canRequestAds.value || !isAppInForeground) return
         cancelExisting()
         val idx = attempt.coerceIn(0, retryDelaysMs.lastIndex)
         val delayMs = retryDelaysMs[idx]
         setAttempt((attempt + 1).coerceAtMost(retryDelaysMs.lastIndex))
         val runnable = Runnable {
-            if (_canRequestAds.value) action()
+            if (_canRequestAds.value && isAppInForeground) action()
         }
         setRunnable(runnable)
         mainHandler.postDelayed(runnable, delayMs)
@@ -427,6 +428,13 @@ class AdManager(private val application: Application) :
     }
 
     override fun onStart(owner: LifecycleOwner) {
+        isAppInForeground = true
+        if (_canRequestAds.value) {
+            interstitialRetryAttempt = 0
+            rewardedRetryAttempt = 0
+            appOpenRetryAttempt = 0
+            preloadAll()
+        }
         val now = SystemClock.elapsedRealtime()
         val activity = currentActivityRef?.get()
         if (!cooldownPolicy.canShowAppOpen(now, isShowingFullScreenAd || isShowingConsentForm)) {
@@ -461,6 +469,8 @@ class AdManager(private val application: Application) :
     }
 
     override fun onStop(owner: LifecycleOwner) {
+        isAppInForeground = false
+        cancelAllRetries()
         if (!isShowingFullScreenAd && !isShowingConsentForm) {
             cooldownPolicy.onAppBackgrounded(SystemClock.elapsedRealtime())
         }

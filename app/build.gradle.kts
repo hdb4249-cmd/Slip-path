@@ -65,8 +65,24 @@ android {
       buildConfigField("String", "AD_UNIT_INTERSTITIAL", "\"$releaseInterstitialId\"")
       buildConfigField("String", "AD_UNIT_REWARDED", "\"$releaseRewardedId\"")
       buildConfigField("String", "AD_UNIT_APP_OPEN", "\"$releaseAppOpenId\"")
-      if (releaseAppId == testAppId) {
-        logger.warn("SlipPath WARNING: Release build is still using Google test AdMob IDs.")
+      val allowTestAds = (project.findProperty("ALLOW_TEST_ADS") as? String)?.equals("true", ignoreCase = true) == true
+      val usesTestReleaseIds = releaseAppId == testAppId ||
+          releaseBannerId == testBannerId ||
+          releaseInterstitialId == testInterstitialId ||
+          releaseRewardedId == testRewardedId ||
+          releaseAppOpenId == testAppOpenId
+      if (usesTestReleaseIds) {
+        val isReleaseTaskRequested = gradle.startParameter.taskNames.any {
+          it.contains("Release", ignoreCase = true)
+        }
+        if (isReleaseTaskRequested && !allowTestAds) {
+          throw GradleException(
+            "SlipPath release build blocked: RELEASE_ADMOB_* still uses Google test IDs. " +
+              "Replace them with production IDs or pass -PALLOW_TEST_ADS=true for non-production testing."
+          )
+        } else if (isReleaseTaskRequested) {
+          logger.warn("SlipPath WARNING: Release build allowed with Google test AdMob IDs (-PALLOW_TEST_ADS=true).")
+        }
       }
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.

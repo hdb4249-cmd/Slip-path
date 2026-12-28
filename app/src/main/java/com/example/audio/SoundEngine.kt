@@ -58,6 +58,19 @@ class SoundEngine(context: Context) {
     private fun generateAndLoadSounds() {
         runCatching {
             val cacheFolder = File(appContext.cacheDir, "slippath_sfx").apply { mkdirs() }
+            val keepNames = setOf(
+                "clear_pop_v2.wav",
+                "blocked_thud.wav",
+                "ice_melt.wav",
+                "warp_chime.wav",
+                "victory.wav",
+                "ui_tap.wav"
+            )
+            cacheFolder.listFiles()?.forEach { old ->
+                if (old.isFile && old.name !in keepNames) {
+                    runCatching { old.delete() }
+                }
+            }
             clearId = loadWav(cacheFolder, "clear_pop_v2.wav", synthesizeClearPop())
             blockedId = loadWav(cacheFolder, "blocked_thud.wav", synthesizeBlockedThud())
             iceId = loadWav(cacheFolder, "ice_melt.wav", synthesizeIceMelt())
@@ -121,6 +134,11 @@ class SoundEngine(context: Context) {
 
     fun playTap(view: View? = null) {
         playIfLoaded(tapId, 0.40f, 0, 1.0f)
+        performLightHaptic(view)
+    }
+
+    fun playHoldTick(view: View? = null) {
+        playIfLoaded(tapId, 0.14f, 0, 1.18f)
         performLightHaptic(view)
     }
 

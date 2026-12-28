@@ -52,7 +52,7 @@ fun SettingsDialog(
     onToggleSound: () -> Unit,
     onToggleMusic: () -> Unit,
     onMusicVolumeChange: (Float) -> Unit,
-    onMusicVolumeCommit: (Float) -> Unit,
+    onMusicVolumeCommit: () -> Unit,
     onToggleHaptics: () -> Unit,
     onToggleColorBlindCues: () -> Unit,
     onOpenPrivacyOptions: () -> Unit,
@@ -123,7 +123,7 @@ fun SettingsDialog(
                         Slider(
                             value = musicVolume,
                             onValueChange = onMusicVolumeChange,
-                            onValueChangeFinished = { onMusicVolumeCommit(musicVolume) },
+                            onValueChangeFinished = onMusicVolumeCommit,
                             valueRange = 0f..1f,
                             modifier = Modifier.testTag("music_volume_slider")
                         )

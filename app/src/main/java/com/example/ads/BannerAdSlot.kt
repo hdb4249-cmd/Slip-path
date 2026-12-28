@@ -7,9 +7,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -22,6 +20,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -116,15 +115,16 @@ fun BannerAdSlot(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .then(
-                        if (adLoaded) {
-                            Modifier
-                                .wrapContentHeight()
-                                .padding(vertical = 4.dp)
-                        } else {
-                            Modifier.height(0.dp)
+                    .layout { measurable, constraints ->
+                        val placeable = measurable.measure(constraints.copy(minHeight = 0))
+                        val reportedHeight = if (adLoaded) placeable.height else 0
+                        layout(placeable.width, reportedHeight) {
+                            if (adLoaded) {
+                                placeable.placeRelative(0, 0)
+                            }
                         }
-                    )
+                    }
+                    .then(if (adLoaded) Modifier.padding(vertical = 4.dp) else Modifier)
                     .graphicsLayer { alpha = contentAlpha },
                 contentAlignment = Alignment.Center
             ) {

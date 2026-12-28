@@ -25,7 +25,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
@@ -44,6 +43,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.domain.CellPos
 import com.example.domain.Direction
@@ -57,70 +57,20 @@ import com.example.ui.theme.DisplayFontFamily
 import com.example.ui.theme.LocalSlipPathPalette
 import com.example.ui.theme.SlipPathPalette
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.sin
 
 @Immutable
-data class FlyingTileAnim(
-    val tile: Tile,
-    val segments: List<RaySegment>,
-    val startNanos: Long,
-    val durationNanos: Long = 380_000_000L
-)
-
-@Immutable
-data class BlockedNudgeAnim(
-    val tileId: Int,
-    val direction: Direction,
-    val startNanos: Long,
-    val durationNanos: Long = 290_000_000L
-)
-
-@Immutable
-data class BlockedRayAnim(
-    val segments: List<RaySegment>,
-    val startNanos: Long,
-    val durationNanos: Long = 300_000_000L
-)
-
-@Immutable
-data class ParticleBurst(
-    val originRow: Float,
-    val originCol: Float,
-    val color: Color,
-    val startNanos: Long,
-    val seed: Int,
-    val durationNanos: Long = 480_000_000L
-)
-
-@Immutable
-data class FlashPulse(
-    val cell: CellPos,
-    val color: Color,
-    val startNanos: Long,
-    val durationNanos: Long = 420_000_000L
-)
-
-@Immutable
-data class FloatingTextPopup(
-    val id: Int,
-    val originRow: Float,
-    val originCol: Float,
-    val text: String,
-    val color: Color,
-    val startNanos: Long,
-    val isCombo: Boolean = false,
-    val durationNanos: Long = 860_000_000L
-)
-
-@Immutable
 private data class HoldPreviewState(
     val groupIds: Set<Int>,
     val primaryTileId: Int,
+    val primaryGroupId: Int?,
     val eval: Map<Int, RayTraceResult>,
     val isFrozen: Boolean,
-    val cancelled: Boolean
+    val cancelled: Boolean,
+    val startedNanos: Long
 )
 
 @Composable
@@ -132,33 +82,80 @@ fun SlipPathBoardCanvas(
     hintTileIds: Set<Int>,
     onboardingTileId: Int?,
     colorBlindCues: Boolean,
+    levelSpawnNanos: Long,
     flyingAnims: List<FlyingTileAnim>,
     nudgeAnims: List<BlockedNudgeAnim>,
     blockedRays: List<BlockedRayAnim>,
+    hintRays: List<HintRayAnim>,
     particles: List<ParticleBurst>,
     flashes: List<FlashPulse>,
+    thawPops: List<ThawPopAnim>,
+    recoilAnim: BoardRecoilAnim?,
+    trayRipple: TrayRippleWave?,
     popups: List<FloatingTextPopup>,
+    onHoldPreviewStart: () -> Unit,
     onTileTapped: (Tile) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val palette = LocalSlipPathPalette.current
+    val animationsEnabled = rememberAnimationsEnabled()
     val textMeasurer = rememberTextMeasurer()
     val currentTiles by rememberUpdatedState(tiles)
     val currentOnTileTapped by rememberUpdatedState(onTileTapped)
+    val currentOnHoldPreviewStart by rememberUpdatedState(onHoldPreviewStart)
 
-    var holdPreview by remember(size, portals) { mutableStateOf<HoldPreviewState?>(null) }
+    var holdPreview by remember(size, portals, levelSpawnNanos) { mutableStateOf<HoldPreviewState?>(null) }
+
+    val dealInWindowNanos = remember(size, animationsEnabled) {
+        if (!animationsEnabled) 0L else ((size * 2) * 18L + 280L) * 1_000_000L
+    }
+
+    val latestStartNanos = remember(
+        levelSpawnNanos,
+        flyingAnims,
+        nudgeAnims,
+        blockedRays,
+        hintRays,
+        particles,
+        flashes,
+        thawPops,
+        recoilAnim,
+        trayRipple,
+        popups,
+        holdPreview
+    ) {
+        var maxTs = levelSpawnNanos
+        flyingAnims.forEach { if (it.startNanos > maxTs) maxTs = it.startNanos }
+        nudgeAnims.forEach { if (it.startNanos > maxTs) maxTs = it.startNanos }
+        blockedRays.forEach { if (it.startNanos > maxTs) maxTs = it.startNanos }
+        hintRays.forEach { if (it.startNanos > maxTs) maxTs = it.startNanos }
+        particles.forEach { if (it.startNanos > maxTs) maxTs = it.startNanos }
+        flashes.forEach { if (it.startNanos > maxTs) maxTs = it.startNanos }
+        thawPops.forEach { if (it.startNanos > maxTs) maxTs = it.startNanos }
+        recoilAnim?.let { if (it.startNanos > maxTs) maxTs = it.startNanos }
+        trayRipple?.let { if (it.startNanos > maxTs) maxTs = it.startNanos }
+        popups.forEach { if (it.startNanos > maxTs) maxTs = it.startNanos }
+        holdPreview?.let { if (it.startedNanos > maxTs) maxTs = it.startedNanos }
+        maxTs
+    }
 
     val hasActiveAnims = flyingAnims.isNotEmpty() ||
         nudgeAnims.isNotEmpty() ||
         blockedRays.isNotEmpty() ||
+        hintRays.isNotEmpty() ||
         particles.isNotEmpty() ||
         flashes.isNotEmpty() ||
+        thawPops.isNotEmpty() ||
+        recoilAnim != null ||
+        trayRipple != null ||
         popups.isNotEmpty() ||
-        holdPreview != null
+        holdPreview != null ||
+        (animationsEnabled && System.nanoTime() - levelSpawnNanos < dealInWindowNanos)
 
     var frameNanos by remember { mutableLongStateOf(0L) }
-    LaunchedEffect(hasActiveAnims) {
+    LaunchedEffect(hasActiveAnims, latestStartNanos) {
         if (hasActiveAnims) {
+            frameNanos = System.nanoTime()
             while (true) {
                 withFrameNanos { frameNanos = it }
             }
@@ -176,9 +173,11 @@ fun SlipPathBoardCanvas(
         label = "pulse_t"
     )
 
-    // Pre-allocated Path & PathEffect outside draw loop for smooth 120 fps rendering
+    // Pre-allocated Path & PathEffects outside draw loop for smooth 120 fps rendering
     val arrowPath = remember { Path() }
+    val shardPath = remember { Path() }
     val dashEffect = remember { PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f) }
+    val dotEffect = remember { PathEffect.dashPathEffect(floatArrayOf(4f, 10f), 0f) }
 
     val popupStyle = remember {
         TextStyle(
@@ -199,6 +198,9 @@ fun SlipPathBoardCanvas(
 
     val popupLayoutCache = remember { HashMap<Int, TextLayoutResult>() }
     val portalMap = remember(portals) { RayTracer.buildPortalMap(portals) }
+    val distinctLinkGroups = remember(tiles) {
+        tiles.mapNotNull { it.linkGroupId }.distinct().sorted()
+    }
 
     Canvas(
         modifier = modifier
@@ -233,13 +235,17 @@ fun SlipPathBoardCanvas(
                     val tileCenterY = originY + (tapped.row + 0.5f) * cellPx
                     val cancelRadius = cellPx * 0.72f
 
+                    currentOnHoldPreviewStart()
+
                     var cancelled = false
                     holdPreview = HoldPreviewState(
                         groupIds = group.map { it.id }.toSet(),
                         primaryTileId = tapped.id,
+                        primaryGroupId = tapped.linkGroupId,
                         eval = eval,
                         isFrozen = isFrozen,
-                        cancelled = false
+                        cancelled = false,
+                        startedNanos = System.nanoTime()
                     )
 
                     while (true) {
@@ -266,17 +272,32 @@ fun SlipPathBoardCanvas(
                 }
             }
     ) {
+        // Fresh frame timestamp guard prevents frame-1 jump after idle
+        val now = if (frameNanos == 0L || frameNanos < latestStartNanos) System.nanoTime() else frameNanos
+
+        // Directional damped 3.dp micro-recoil across the entire board on blocked taps
+        var recoilX = 0f
+        var recoilY = 0f
+        if (recoilAnim != null && animationsEnabled) {
+            val rt = ((now - recoilAnim.startNanos).toFloat() / recoilAnim.durationNanos).coerceIn(0f, 1f)
+            if (rt < 1f) {
+                val kickPx = 3.dp.toPx() * sin(rt * PI * 2.0).toFloat() * (1f - rt)
+                recoilX = recoilAnim.direction.dc * kickPx
+                recoilY = recoilAnim.direction.dr * kickPx
+            }
+        }
+
         val boardSide = minOf(this.size.width, this.size.height)
         val outerPad = boardSide * 0.06f
-        val originX = (this.size.width - boardSide) / 2f + outerPad
-        val originY = (this.size.height - boardSide) / 2f + outerPad
+        val originX = (this.size.width - boardSide) / 2f + outerPad + recoilX
+        val originY = (this.size.height - boardSide) / 2f + outerPad + recoilY
         val gridSide = boardSide - outerPad * 2f
         val cellPx = gridSide / size
         val cellGap = cellPx * 0.08f
         val cellInner = cellPx - cellGap * 2f
         val cellCorner = CornerRadius(cellInner * 0.25f, cellInner * 0.25f)
 
-        // 1. Subtle recessed milled board tray sockets
+        // 1. Subtle recessed milled board tray sockets (+ finale staggered outward ripple)
         for (cell in maskCells) {
             val left = originX + cell.col * cellPx + cellGap
             val top = originY + cell.row * cellPx + cellGap
@@ -287,7 +308,6 @@ fun SlipPathBoardCanvas(
                 size = Size(cellInner, cellInner),
                 cornerRadius = cellCorner
             )
-            // Lightweight recessed inner top shadow band (zero Brush allocation per cell)
             drawRoundRect(
                 color = Color.Black.copy(alpha = if (palette.isDark) 0.16f else 0.05f),
                 topLeft = Offset(left + 1f, top + 1f),
@@ -301,12 +321,33 @@ fun SlipPathBoardCanvas(
                 cornerRadius = cellCorner,
                 style = Stroke(width = 1.5f)
             )
+
+            if (trayRipple != null && animationsEnabled) {
+                val distCells = abs(cell.row - trayRipple.origin.row) + abs(cell.col - trayRipple.origin.col)
+                val delayNs = distCells * 35_000_000L
+                val rt = ((now - trayRipple.startNanos - delayNs).toFloat() / 320_000_000f)
+                if (rt in 0f..1f) {
+                    val rippleAlpha = sin(rt * PI).toFloat() * 0.34f
+                    drawRoundRect(
+                        color = trayRipple.color.copy(alpha = rippleAlpha),
+                        topLeft = Offset(left, top),
+                        size = Size(cellInner, cellInner),
+                        cornerRadius = cellCorner
+                    )
+                }
+            }
         }
 
-        // 2. Linked twin subtle dashed tether lines underneath active tiles
+        // 2. Linked twin tethers — distinct color & dash/dot pattern per pair + travelling pulse dot on hold
+        val activeHold = holdPreview
         val twinGroups = tiles.filter { it.linkGroupId != null }.groupBy { it.linkGroupId }
-        for ((_, group) in twinGroups) {
-            if (group.size >= 2) {
+        for ((gid, group) in twinGroups) {
+            if (group.size >= 2 && gid != null) {
+                val groupIdx = distinctLinkGroups.indexOf(gid).coerceAtLeast(0)
+                val isPrimaryPair = groupIdx % 2 == 0
+                val tetherColor = if (isPrimaryPair) palette.primary else palette.portalA
+                val tetherEffect = if (isPrimaryPair) dashEffect else dotEffect
+
                 val p1 = Offset(
                     originX + (group[0].col + 0.5f) * cellPx,
                     originY + (group[0].row + 0.5f) * cellPx
@@ -315,14 +356,26 @@ fun SlipPathBoardCanvas(
                     originX + (group[1].col + 0.5f) * cellPx,
                     originY + (group[1].row + 0.5f) * cellPx
                 )
+                val isHeldPair = activeHold != null && !activeHold.cancelled && activeHold.primaryGroupId == gid
                 drawLine(
-                    color = palette.primary.copy(alpha = 0.42f),
+                    color = tetherColor.copy(alpha = if (isHeldPair) 0.78f else 0.44f),
                     start = p1,
                     end = p2,
-                    strokeWidth = cellPx * 0.065f,
+                    strokeWidth = if (isHeldPair) cellPx * 0.085f else cellPx * 0.065f,
                     cap = StrokeCap.Round,
-                    pathEffect = dashEffect
+                    pathEffect = tetherEffect
                 )
+                if (isHeldPair && animationsEnabled) {
+                    val fromFirst = group[0].id == activeHold.primaryTileId
+                    val travel = ((now - activeHold.startedNanos) % 460_000_000L).toFloat() / 460_000_000f
+                    val frac = if (fromFirst) travel else 1f - travel
+                    val dotPos = Offset(
+                        x = p1.x + (p2.x - p1.x) * frac,
+                        y = p1.y + (p2.y - p1.y) * frac
+                    )
+                    drawCircle(color = tetherColor.copy(alpha = 0.42f), radius = cellPx * 0.16f, center = dotPos)
+                    drawCircle(color = Color.White, radius = cellPx * 0.085f, center = dotPos)
+                }
             }
         }
 
@@ -332,10 +385,40 @@ fun SlipPathBoardCanvas(
             drawPortalGate(pair.b, palette.portalB, originX, originY, cellPx, pulse)
         }
 
-        val now = if (frameNanos == 0L) System.nanoTime() else frameNanos
+        // 4. Hint clear sightline preview (~1.8s dotted path including portal warp segments)
+        for (hint in hintRays) {
+            val ht = ((now - hint.startNanos).toFloat() / hint.durationNanos).coerceIn(0f, 1f)
+            if (ht >= 1f) continue
+            val fadeAlpha = when {
+                ht < 0.12f -> ht / 0.12f
+                ht > 0.72f -> (1f - ht) / 0.28f
+                else -> 1f
+            }.coerceIn(0f, 1f)
+            val hintEffect = PathEffect.dashPathEffect(
+                floatArrayOf(cellPx * 0.12f, cellPx * 0.16f),
+                phase = -pulse * cellPx * 0.56f
+            )
+            for (seg in hint.segments) {
+                val start = Offset(
+                    originX + (seg.fromCol + 0.5f) * cellPx,
+                    originY + (seg.fromRow + 0.5f) * cellPx
+                )
+                val end = Offset(
+                    originX + (seg.toCol + 0.5f) * cellPx,
+                    originY + (seg.toRow + 0.5f) * cellPx
+                )
+                drawLine(
+                    color = hint.color.copy(alpha = 0.70f * fadeAlpha),
+                    start = start,
+                    end = end,
+                    strokeWidth = cellPx * 0.08f,
+                    cap = StrokeCap.Round,
+                    pathEffect = hintEffect
+                )
+            }
+        }
 
-        // 4. Press-and-hold animated ray sightline preview (clear accent vs amber blocked!)
-        val activeHold = holdPreview
+        // 5. Press-and-hold animated ray sightline preview (clear accent vs amber blocked)
         if (activeHold != null && !activeHold.cancelled) {
             val allGroupClear = !activeHold.isFrozen && activeHold.eval.values.all { it.isClear }
             val previewEffect = PathEffect.dashPathEffect(
@@ -358,7 +441,6 @@ fun SlipPathBoardCanvas(
                         originX + (seg.toCol + 0.5f) * cellPx,
                         originY + (seg.toRow + 0.5f) * cellPx
                     )
-                    // Soft glow under sightline
                     drawLine(
                         color = rayColor.copy(alpha = 0.22f),
                         start = start,
@@ -366,7 +448,6 @@ fun SlipPathBoardCanvas(
                         strokeWidth = cellPx * 0.24f,
                         cap = StrokeCap.Round
                     )
-                    // Marching dashed directional ray
                     drawLine(
                         color = rayColor.copy(alpha = 0.90f),
                         start = start,
@@ -376,7 +457,6 @@ fun SlipPathBoardCanvas(
                         pathEffect = previewEffect
                     )
                 }
-                // Highlight blocker cell ring if blocked
                 val blocker = ray.blockerPos
                 if (!allGroupClear && blocker != null) {
                     val bx = originX + (blocker.col + 0.5f) * cellPx
@@ -392,7 +472,7 @@ fun SlipPathBoardCanvas(
             }
         }
 
-        // 5. Brief blocked amber sightline showing players what blocked a tap
+        // 6. Brief blocked amber sightline showing players what blocked a tap
         for (ray in blockedRays) {
             val t = ((now - ray.startNanos).toFloat() / ray.durationNanos).coerceIn(0f, 1f)
             if (t >= 1f) continue
@@ -416,7 +496,7 @@ fun SlipPathBoardCanvas(
             }
         }
 
-        // 6. Static + nudging + pressed layered 3D tactile arrow keycaps
+        // 7. Static + nudging + pressed + deal-in + thawed layered 3D tactile arrow keycaps
         for (tile in tiles) {
             var offsetX = 0f
             var offsetY = 0f
@@ -434,16 +514,46 @@ fun SlipPathBoardCanvas(
                 }
             }
 
+            // Diagonal deal-in spring wave on level spawn
+            var spawnScale = 1f
+            var spawnAlpha = 1f
+            if (animationsEnabled) {
+                val spawnDelayNs = (tile.row + tile.col) * 18_000_000L
+                val rawSpawnT = (now - levelSpawnNanos - spawnDelayNs).toFloat() / 240_000_000f
+                if (rawSpawnT < 1f) {
+                    val clamped = rawSpawnT.coerceIn(0f, 1f)
+                    // Gentle overshoot spring curve: 0 -> 1.08 -> 1.0
+                    spawnScale = if (clamped <= 0f) {
+                        0.01f
+                    } else {
+                        1f - (1f - clamped) * (1f - clamped) * (1f - 1.3f * clamped)
+                    }.coerceIn(0.01f, 1.10f)
+                    spawnAlpha = clamped
+                }
+            }
+
+            // Thaw pop (1.0 -> 1.15 -> 1.0) right after adjacent clear melts ice
+            var thawScale = 1f
+            for (tp in thawPops) {
+                if (tp.cell == tile.pos) {
+                    val t = ((now - tp.startNanos).toFloat() / tp.durationNanos).coerceIn(0f, 1f)
+                    if (t < 1f) {
+                        thawScale = maxOf(thawScale, 1f + 0.15f * sin(t * PI).toFloat())
+                    }
+                }
+            }
+
             val isPressed = activeHold != null && !activeHold.cancelled && tile.id in activeHold.groupIds
             val pressShiftY = if (isPressed) cellInner * 0.06f else 0f
             val pressScale = if (isPressed) 0.945f else 1f
+            val finalScale = pressScale * spawnScale * thawScale
 
             val cx = originX + (tile.col + 0.5f) * cellPx + offsetX
             val cy = originY + (tile.row + 0.5f) * cellPx + offsetY + pressShiftY
 
             val isHinted = tile.id in hintTileIds
             val isOnboard = tile.id == onboardingTileId
-            if (isHinted || isOnboard) {
+            if ((isHinted || isOnboard) && spawnAlpha > 0.8f) {
                 val ringColor = if (isHinted) palette.warning else palette.primary
                 val expand = 1f + pulse * 0.22f
                 drawRoundRect(
@@ -455,20 +565,23 @@ fun SlipPathBoardCanvas(
                 )
             }
 
+            val pairIndex = tile.linkGroupId?.let { gid -> distinctLinkGroups.indexOf(gid).coerceAtLeast(0) } ?: 0
             drawArrowTile3D(
                 tile = tile,
                 center = Offset(cx, cy),
-                tileSize = cellInner * pressScale,
+                tileSize = cellInner * finalScale,
                 palette = palette,
                 colorBlindCues = colorBlindCues,
                 amberPulse = amberPulse,
                 isHighlighted = isHinted || isPressed,
                 isPressed = isPressed,
-                arrowPath = arrowPath
+                pairIndex = pairIndex,
+                arrowPath = arrowPath,
+                alpha = spawnAlpha
             )
         }
 
-        // 7. Flying escape animations with motion trails
+        // 8. Flying escape animations with squash-and-stretch and zero-Brush stepped motion trail
         for (anim in flyingAnims) {
             val tRaw = ((now - anim.startNanos).toFloat() / anim.durationNanos).coerceIn(0f, 1f)
             if (tRaw >= 1f) continue
@@ -477,75 +590,109 @@ fun SlipPathBoardCanvas(
             val cx = originX + (pos.x + 0.5f) * cellPx
             val cy = originY + (pos.y + 0.5f) * cellPx
 
-            val tailPos = interpolateSegments(anim.segments, (t - 0.16f).coerceAtLeast(0f))
-            if (tailPos != null) {
-                val tailX = originX + (tailPos.x + 0.5f) * cellPx
-                val tailY = originY + (tailPos.y + 0.5f) * cellPx
+            val tailMid = interpolateSegments(anim.segments, (t - 0.09f).coerceAtLeast(0f))
+            val tailFar = interpolateSegments(anim.segments, (t - 0.19f).coerceAtLeast(0f))
+            val trailBase = palette.colorFor(anim.tile.direction)
+            val trailFade = (1f - tRaw)
+            if (tailFar != null && tailMid != null) {
                 drawLine(
-                    brush = Brush.linearGradient(
-                        colors = listOf(
-                            Color.Transparent,
-                            palette.colorFor(anim.tile.direction).copy(alpha = (1f - tRaw) * 0.65f)
-                        ),
-                        start = Offset(tailX, tailY),
-                        end = Offset(cx, cy)
-                    ),
-                    start = Offset(tailX, tailY),
+                    color = trailBase.copy(alpha = 0.22f * trailFade),
+                    start = Offset(originX + (tailFar.x + 0.5f) * cellPx, originY + (tailFar.y + 0.5f) * cellPx),
+                    end = Offset(originX + (tailMid.x + 0.5f) * cellPx, originY + (tailMid.y + 0.5f) * cellPx),
+                    strokeWidth = cellInner * 0.36f,
+                    cap = StrokeCap.Round
+                )
+            }
+            if (tailMid != null) {
+                drawLine(
+                    color = trailBase.copy(alpha = 0.50f * trailFade),
+                    start = Offset(originX + (tailMid.x + 0.5f) * cellPx, originY + (tailMid.y + 0.5f) * cellPx),
                     end = Offset(cx, cy),
-                    strokeWidth = cellInner * 0.48f,
+                    strokeWidth = cellInner * 0.46f,
                     cap = StrokeCap.Round
                 )
             }
 
-            drawArrowTile3D(
-                tile = anim.tile,
-                center = Offset(cx, cy),
-                tileSize = cellInner * (1f - tRaw * 0.12f),
-                palette = palette,
-                colorBlindCues = colorBlindCues,
-                amberPulse = 0f,
-                isHighlighted = false,
-                isPressed = false,
-                arrowPath = arrowPath,
-                alpha = (1f - (tRaw * tRaw * 0.85f)).coerceIn(0f, 1f)
-            )
+            // Velocity squash-and-stretch along travel axis
+            val stretchAmount = if (tRaw in 0.15f..0.82f) {
+                sin(((tRaw - 0.15f) / 0.67f) * PI).toFloat()
+            } else 0f
+            val isHorizontal = anim.tile.direction == Direction.LEFT || anim.tile.direction == Direction.RIGHT
+            val scaleX = if (isHorizontal) 1f + 0.16f * stretchAmount else 1f - 0.12f * stretchAmount
+            val scaleY = if (isHorizontal) 1f - 0.12f * stretchAmount else 1f + 0.16f * stretchAmount
+
+            val pairIndex = anim.tile.linkGroupId?.let { gid -> distinctLinkGroups.indexOf(gid).coerceAtLeast(0) } ?: 0
+            withTransform({
+                scale(scaleX, scaleY, pivot = Offset(cx, cy))
+            }) {
+                drawArrowTile3D(
+                    tile = anim.tile,
+                    center = Offset(cx, cy),
+                    tileSize = cellInner * (1f - tRaw * 0.12f),
+                    palette = palette,
+                    colorBlindCues = colorBlindCues,
+                    amberPulse = 0f,
+                    isHighlighted = false,
+                    isPressed = false,
+                    pairIndex = pairIndex,
+                    arrowPath = arrowPath,
+                    alpha = (1f - (tRaw * tRaw * 0.85f)).coerceIn(0f, 1f)
+                )
+            }
         }
 
-        // 8. Flash pulses (ice melt / blocker ring)
+        // 9. Flash pulses (ice melt / blocker ring / delayed portal entry & exit)
         for (flash in flashes) {
-            val t = ((now - flash.startNanos).toFloat() / flash.durationNanos).coerceIn(0f, 1f)
+            val elapsed = now - flash.startNanos - flash.delayNanos
+            if (elapsed < 0L) continue
+            val t = (elapsed.toFloat() / flash.durationNanos).coerceIn(0f, 1f)
             if (t >= 1f) continue
             val cx = originX + (flash.cell.col + 0.5f) * cellPx
             val cy = originY + (flash.cell.row + 0.5f) * cellPx
             drawCircle(
-                color = flash.color.copy(alpha = (1f - t) * 0.78f),
-                radius = cellPx * (0.28f + t * 0.45f),
+                color = flash.color.copy(alpha = (1f - t) * 0.80f),
+                radius = cellPx * (0.28f + t * 0.48f),
                 center = Offset(cx, cy),
                 style = Stroke(width = cellPx * 0.075f * (1f - t * 0.5f))
             )
         }
 
-        // 9. Micro particle bursts
+        // 10. Micro particle bursts + gravity-driven diamond ice shatter shards
         for (burst in particles) {
-            val t = ((now - burst.startNanos).toFloat() / burst.durationNanos).coerceIn(0f, 1f)
+            val elapsed = now - burst.startNanos - burst.delayNanos
+            if (elapsed < 0L) continue
+            val t = (elapsed.toFloat() / burst.durationNanos).coerceIn(0f, 1f)
             if (t >= 1f) continue
             val ox = originX + (burst.originCol + 0.5f) * cellPx
             val oy = originY + (burst.originRow + 0.5f) * cellPx
-            val count = 10
+            val count = if (burst.isIceShard) 8 else 10
             for (k in 0 until count) {
                 val angle = (k * (2.0 * PI / count)) + (burst.seed % 10) * 0.2
                 val dist = cellPx * (0.14f + 1.05f * t * (0.72f + (k % 3) * 0.18f))
+                val gravityDrop = if (burst.isIceShard) cellPx * 0.92f * t * t else 0f
                 val px = ox + cos(angle).toFloat() * dist
-                val py = oy + sin(angle).toFloat() * dist
-                drawCircle(
-                    color = burst.color.copy(alpha = (1f - t) * 0.88f),
-                    radius = cellPx * 0.072f * (1f - t * 0.65f),
-                    center = Offset(px, py)
-                )
+                val py = oy + sin(angle).toFloat() * dist + gravityDrop
+                if (burst.isIceShard) {
+                    val r = cellPx * 0.10f * (1f - t * 0.45f)
+                    shardPath.reset()
+                    shardPath.moveTo(px, py - r * 1.45f)
+                    shardPath.lineTo(px + r * 0.8f, py)
+                    shardPath.lineTo(px, py + r * 1.45f)
+                    shardPath.lineTo(px - r * 0.8f, py)
+                    shardPath.close()
+                    drawPath(path = shardPath, color = Color.White.copy(alpha = (1f - t) * 0.92f))
+                    drawPath(path = shardPath, color = burst.color.copy(alpha = (1f - t) * 0.65f))
+                } else {
+                    drawCircle(
+                        color = burst.color.copy(alpha = (1f - t) * 0.88f),
+                        radius = cellPx * 0.072f * (1f - t * 0.65f),
+                        center = Offset(px, py)
+                    )
+                }
             }
         }
 
-        // 10. Crisp floating score & combo popups (cached TextLayoutResult per popup ID)
+        // 11. Crisp floating score & combo popups (cached TextLayoutResult per popup ID)
         if (popupLayoutCache.size > popups.size + 4) {
             val activeIds = HashSet<Int>(popups.size)
             for (p in popups) activeIds.add(p.id)
@@ -680,6 +827,7 @@ private fun DrawScope.drawArrowTile3D(
     amberPulse: Float,
     isHighlighted: Boolean,
     isPressed: Boolean,
+    pairIndex: Int,
     arrowPath: Path,
     alpha: Float = 1f
 ) {
@@ -698,7 +846,7 @@ private fun DrawScope.drawArrowTile3D(
     val bottomFaceColor = lerp(tileColor, Color.Black, if (palette.isDark) 0.08f else 0.06f)
     val lipColor = lerp(tileColor, Color.Black, 0.34f)
 
-    // 1. Soft grounded contact shadow underneath keycap lip
+    // 1. Grounded contact shadow underneath keycap lip
     drawRoundRect(
         color = Color.Black.copy(alpha = (if (palette.isDark) 0.44f else 0.20f) * alpha),
         topLeft = Offset(topLeft.x, topLeft.y + lipDepth + tileSize * 0.045f),
@@ -714,7 +862,7 @@ private fun DrawScope.drawArrowTile3D(
         cornerRadius = radius
     )
 
-    // 3. Top keycap face (solid layered planes avoid per-tile Brush allocation on 8x8 boards)
+    // 3. Top keycap face
     drawRoundRect(
         color = tileColor.copy(alpha = alpha),
         topLeft = topLeft,
@@ -722,7 +870,7 @@ private fun DrawScope.drawArrowTile3D(
         cornerRadius = radius
     )
 
-    // 4. Subtle upper bevel lighting sheen band
+    // 4. Upper bevel sheen + specular pill glint
     drawRoundRect(
         color = topColor.copy(alpha = 0.52f * alpha),
         topLeft = Offset(topLeft.x + tileSize * 0.04f, topLeft.y + tileSize * 0.04f),
@@ -735,7 +883,6 @@ private fun DrawScope.drawArrowTile3D(
         size = Size(tileSize * 0.92f, tileSize * 0.36f),
         cornerRadius = CornerRadius(tileSize * 0.16f, tileSize * 0.16f)
     )
-    // Specular pill glint
     drawRoundRect(
         color = Color.White.copy(alpha = 0.22f * alpha),
         topLeft = Offset(topLeft.x + tileSize * 0.12f, topLeft.y + tileSize * 0.08f),
@@ -751,7 +898,6 @@ private fun DrawScope.drawArrowTile3D(
         cornerRadius = radius,
         style = Stroke(width = tileSize * 0.042f)
     )
-
     if (isHighlighted) {
         drawRoundRect(
             color = (if (isPressed) Color.White else palette.warning).copy(alpha = 0.88f * alpha),
@@ -762,7 +908,7 @@ private fun DrawScope.drawArrowTile3D(
         )
     }
 
-    // 6. Crisp geometric arrow silhouette (readable even in grayscale)
+    // 6. Geometric arrow silhouette
     arrowPath.reset()
     val s = tileSize * 0.26f
     val shaftW = tileSize * 0.095f
@@ -812,15 +958,10 @@ private fun DrawScope.drawArrowTile3D(
     drawPath(
         path = arrowPath,
         color = palette.tileInk.copy(alpha = alpha),
-        style = Stroke(
-            width = tileSize * 0.055f,
-            join = StrokeJoin.Round,
-            cap = StrokeCap.Round
-        )
+        style = Stroke(width = tileSize * 0.055f, join = StrokeJoin.Round, cap = StrokeCap.Round)
     )
     drawPath(path = arrowPath, color = palette.tileInk.copy(alpha = alpha))
 
-    // Optional color-blind orientation pip near base edge
     if (colorBlindCues) {
         val pipOffset = when (tile.direction) {
             Direction.UP -> Offset(center.x, center.y + half * 0.72f)
@@ -835,20 +976,30 @@ private fun DrawScope.drawArrowTile3D(
         )
     }
 
-    // Linked Twin badge (glowing dot ring in upper-right corner)
+    // Linked Twin badge — distinct SHAPE and color per pair (readable in grayscale!)
     if (tile.linkGroupId != null) {
+        val isPrimaryPair = pairIndex % 2 == 0
         val bx = center.x + half * 0.62f
         val by = center.y - half * 0.62f
         drawCircle(
-            color = palette.background.copy(alpha = 0.90f * alpha),
+            color = palette.background.copy(alpha = 0.92f * alpha),
             radius = tileSize * 0.15f,
             center = Offset(bx, by)
         )
-        drawCircle(
-            color = Color.White.copy(alpha = alpha),
-            radius = tileSize * 0.09f,
-            center = Offset(bx, by)
-        )
+        if (isPrimaryPair) {
+            drawCircle(
+                color = Color.White.copy(alpha = alpha),
+                radius = tileSize * 0.09f,
+                center = Offset(bx, by)
+            )
+        } else {
+            drawCircle(
+                color = palette.portalA.copy(alpha = alpha),
+                radius = tileSize * 0.09f,
+                center = Offset(bx, by),
+                style = Stroke(width = tileSize * 0.048f)
+            )
+        }
     }
 
     // Ice-locked crystalline shell overlay

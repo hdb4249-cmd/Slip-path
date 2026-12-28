@@ -160,10 +160,12 @@ class GamePreferencesRepository(
         elapsedSeconds: Int,
         shareCard: String,
         coinsEarned: Int
-    ) {
+    ): Boolean {
         val todayIso = today.toString()
         val yesterdayIso = today.minusDays(1).toString()
+        var isNewBest = false
         dataStore.edit { prefs ->
+            isNewBest = false
             val raw = prefs[progressKey]
             val parsed = if (raw.isNullOrBlank()) {
                 PlayerProgress()
@@ -183,7 +185,9 @@ class GamePreferencesRepository(
                 parsed.lastDailyCompletedIso == yesterdayIso -> parsed.dailyStreak + 1
                 else -> 1
             }
-            val bestTime = parsed.dailyBestTimeSeconds?.let { minOf(it, elapsedSeconds) } ?: elapsedSeconds
+            val prevBest = parsed.dailyBestTimeSeconds
+            isNewBest = prevBest == null || elapsedSeconds < prevBest
+            val bestTime = prevBest?.let { minOf(it, elapsedSeconds) } ?: elapsedSeconds
             val updated = parsed.copy(
                 schemaVersion = PlayerProgress.CURRENT_SCHEMA_VERSION,
                 coins = parsed.coins + coinsEarned,
@@ -196,6 +200,7 @@ class GamePreferencesRepository(
             prefs[progressKey] = json.encodeToString(updated)
             prefs.remove(dailySessionKey)
         }
+        return isNewBest
     }
 
     suspend fun unlockAndSelectTheme(themeId: String, cost: Int): Boolean {
