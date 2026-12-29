@@ -236,6 +236,7 @@ fun SlipPathApp(
                         highestClassicLevel = state.progress.highestClassicLevel,
                         currentClassicLevel = state.progress.currentClassicLevel,
                         levelStars = state.progress.levelStars,
+                        bestScores = state.progress.bestScores,
                         onSelectLevel = { lvl -> viewModel.startClassicLevel(lvl) },
                         onDismiss = { viewModel.setLevelSelectSheetVisible(false) }
                     )

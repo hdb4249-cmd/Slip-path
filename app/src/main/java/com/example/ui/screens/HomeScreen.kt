@@ -449,7 +449,7 @@ fun HomeScreen(
                 Spacer(Modifier.height(16.dp))
             }
 
-            // Safely separated Anchored Adaptive Banner
+            // Safely separated slim 50dp Banner strip
             BannerAdSlot(adManager = adManager)
         }
     }
@@ -518,7 +518,7 @@ private fun FloatingArrowMotif(
         val gap = size.minDimension * 0.085f
         val ox = (size.width - (tile * 2f + gap)) / 2f
         val oy = (size.height - (tile * 2f + gap)) / 2f
-        val dPx = drift * 6f
+        val dPx = drift * 3.dp.toPx()
         val lipDepth = tile * 0.10f
 
         val specs = listOf(

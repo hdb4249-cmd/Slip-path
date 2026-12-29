@@ -1,8 +1,10 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -16,6 +18,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Star
@@ -39,7 +42,10 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.domain.GameMode
+import com.example.domain.LevelGenerator
 import com.example.ui.theme.LocalSlipPathPalette
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -48,6 +54,7 @@ fun LevelSelectSheet(
     highestClassicLevel: Int,
     currentClassicLevel: Int,
     levelStars: Map<Int, Int>,
+    bestScores: Map<String, Int> = emptyMap(),
     onSelectLevel: (Int) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -84,7 +91,7 @@ fun LevelSelectSheet(
             Spacer(Modifier.height(4.dp))
 
             LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 68.dp),
+                columns = GridCells.Adaptive(minSize = 72.dp),
                 contentPadding = PaddingValues(vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -94,11 +101,22 @@ fun LevelSelectSheet(
             ) {
                 items(levels, key = { it }) { lvl ->
                     val stars = levelStars[lvl] ?: 0
+                    val bestScore = bestScores["${GameMode.CLASSIC}_$lvl"] ?: 0
+                    val tier = remember(lvl) {
+                        LevelGenerator.specForLevel(GameMode.CLASSIC, lvl).complexityRating
+                    }
+                    val tierDotColor = when (tier) {
+                        1 -> palette.success
+                        2 -> palette.arrowRight
+                        3 -> palette.warning
+                        4 -> palette.arrowLeft
+                        else -> palette.portalA
+                    }
                     val isCurrent = lvl == currentClassicLevel
                     val cd = stringResource(R.string.level_select_cd, lvl, stars)
                     Surface(
                         modifier = Modifier
-                            .defaultMinSize(minWidth = 64.dp, minHeight = 68.dp)
+                            .defaultMinSize(minWidth = 68.dp, minHeight = 76.dp)
                             .clip(RoundedCornerShape(16.dp))
                             .semantics { contentDescription = cd }
                             .clickable(role = Role.Button) { onSelectLevel(lvl) }
@@ -111,15 +129,25 @@ fun LevelSelectSheet(
                         )
                     ) {
                         Column(
-                            modifier = Modifier.padding(vertical = 10.dp, horizontal = 6.dp),
+                            modifier = Modifier.padding(vertical = 8.dp, horizontal = 6.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
                         ) {
-                            Text(
-                                text = lvl.toString(),
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                color = if (isCurrent) palette.primary else palette.onBackground
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = lvl.toString(),
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = if (isCurrent) palette.primary else palette.onBackground
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(6.dp)
+                                        .background(tierDotColor, CircleShape)
+                                )
+                            }
                             Row(horizontalArrangement = Arrangement.spacedBy(1.dp)) {
                                 for (s in 1..3) {
                                     Icon(
@@ -129,6 +157,14 @@ fun LevelSelectSheet(
                                         modifier = Modifier.size(12.dp)
                                     )
                                 }
+                            }
+                            if (bestScore > 0) {
+                                Text(
+                                    text = "$bestScore",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                    color = palette.onMuted,
+                                    maxLines = 1
+                                )
                             }
                         }
                     }

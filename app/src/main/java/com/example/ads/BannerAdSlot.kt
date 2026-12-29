@@ -4,10 +4,9 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.height
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -36,9 +35,9 @@ import com.google.android.gms.ads.AdView
 import com.google.android.gms.ads.LoadAdError
 
 /**
- * Policy-safe Anchored Adaptive Banner container.
- * - Buckets width to 16dp steps to avoid resize request storms in split-screen.
- * - Keys both adLoaded state and AndroidView identity to the active AdView instance.
+ * Policy-safe slim Banner strip container (320×50dp).
+ * - Uses fixed AdSize.BANNER so the ad stays a compact 50dp strip on phones and tablets.
+ * - Separates the strip cleanly with a 1dp hairline divider and zero extra vertical bloat.
  * - Keeps AdView mounted at 0dp height while unloaded so subsequent refreshes fire cleanly.
  */
 @Composable
@@ -49,88 +48,82 @@ fun BannerAdSlot(
     val canRequestAds by adManager.canRequestAds.collectAsState()
     if (!canRequestAds) return
 
-    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
-        val context = LocalContext.current
-        val lifecycleOwner = LocalLifecycleOwner.current
-        val palette = LocalSlipPathPalette.current
-        val rawWidthDp = maxWidth.value.toInt().coerceAtLeast(320)
-        val adWidthDp = ((rawWidthDp / 16) * 16).coerceAtLeast(320)
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val palette = LocalSlipPathPalette.current
 
-        var adLoaded by remember(adWidthDp) { mutableStateOf(false) }
+    var adLoaded by remember { mutableStateOf(false) }
 
-        val adView = remember(adWidthDp) {
-            AdView(context).apply {
-                adUnitId = BuildConfig.AD_UNIT_BANNER
-                setAdSize(AdSize.getCurrentOrientationAnchoredAdaptiveBannerAdSize(context, adWidthDp))
-                adListener = object : AdListener() {
-                    override fun onAdLoaded() {
-                        adLoaded = true
-                    }
-
-                    override fun onAdFailedToLoad(error: LoadAdError) {
-                        adLoaded = false
-                    }
+    val adView = remember {
+        AdView(context).apply {
+            adUnitId = BuildConfig.AD_UNIT_BANNER
+            setAdSize(AdSize.BANNER)
+            adListener = object : AdListener() {
+                override fun onAdLoaded() {
+                    adLoaded = true
                 }
-                loadAd(AdRequest.Builder().build())
-            }
-        }
 
-        DisposableEffect(adView, lifecycleOwner) {
-            val observer = LifecycleEventObserver { _, event ->
-                when (event) {
-                    Lifecycle.Event.ON_RESUME -> adView.resume()
-                    Lifecycle.Event.ON_PAUSE -> adView.pause()
-                    else -> Unit
+                override fun onAdFailedToLoad(error: LoadAdError) {
+                    adLoaded = false
                 }
             }
-            lifecycleOwner.lifecycle.addObserver(observer)
-            onDispose {
-                lifecycleOwner.lifecycle.removeObserver(observer)
-                adView.destroy()
+            loadAd(AdRequest.Builder().build())
+        }
+    }
+
+    DisposableEffect(adView, lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> adView.resume()
+                Lifecycle.Event.ON_PAUSE -> adView.pause()
+                else -> Unit
             }
         }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            adView.destroy()
+        }
+    }
 
-        val contentAlpha by animateFloatAsState(
-            targetValue = if (adLoaded) 1f else 0f,
-            animationSpec = tween(durationMillis = 220),
-            label = "banner_alpha"
-        )
+    val contentAlpha by animateFloatAsState(
+        targetValue = if (adLoaded) 1f else 0f,
+        animationSpec = tween(durationMillis = 220),
+        label = "banner_alpha"
+    )
 
-        Column(
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .then(
+                if (adLoaded) {
+                    Modifier.background(palette.surface)
+                } else {
+                    Modifier
+                }
+            )
+    ) {
+        if (adLoaded) {
+            HorizontalDivider(thickness = 1.dp, color = palette.outline)
+        }
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .then(
-                    if (adLoaded) {
-                        Modifier
-                            .padding(top = 12.dp)
-                            .background(palette.surface)
-                    } else {
-                        Modifier
-                    }
-                )
-        ) {
-            if (adLoaded) {
-                HorizontalDivider(thickness = 1.dp, color = palette.outline)
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .layout { measurable, constraints ->
-                        val placeable = measurable.measure(constraints.copy(minHeight = 0))
-                        val reportedHeight = if (adLoaded) placeable.height else 0
-                        layout(placeable.width, reportedHeight) {
-                            if (adLoaded) {
-                                placeable.placeRelative(0, 0)
-                            }
+                .then(if (adLoaded) Modifier.height(50.dp) else Modifier)
+                .layout { measurable, constraints ->
+                    val placeable = measurable.measure(constraints.copy(minHeight = 0))
+                    val reportedHeight = if (adLoaded) placeable.height else 0
+                    layout(placeable.width, reportedHeight) {
+                        if (adLoaded) {
+                            placeable.placeRelative(0, 0)
                         }
                     }
-                    .then(if (adLoaded) Modifier.padding(vertical = 4.dp) else Modifier)
-                    .graphicsLayer { alpha = contentAlpha },
-                contentAlignment = Alignment.Center
-            ) {
-                key(adView) {
-                    AndroidView(factory = { adView })
                 }
+                .graphicsLayer { alpha = contentAlpha },
+            contentAlignment = Alignment.Center
+        ) {
+            key(adView) {
+                AndroidView(factory = { adView })
             }
         }
     }

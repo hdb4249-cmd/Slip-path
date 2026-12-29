@@ -1,6 +1,9 @@
 package com.example
 
+import com.example.domain.BoardMask
 import com.example.domain.CellPos
+import com.example.domain.Deflector
+import com.example.domain.DeflectorType
 import com.example.domain.Direction
 import com.example.domain.GameMode
 import com.example.domain.LevelGenerator
@@ -18,24 +21,28 @@ import java.time.LocalDate
 class LevelGeneratorTest {
 
     @Test
-    fun classicLevels1Through60_areAllGuaranteedSolvable() {
-        for (level in 1..60) {
+    fun classicLevels1Through80_areAllGuaranteedSolvable() {
+        for (level in 1..80) {
             val data = LevelGenerator.generate(GameMode.CLASSIC, level)
+            val maskSet = data.maskSet
+            val wallSet = data.wallSet
+            val deflectorMap = data.deflectorMap
             assertTrue("Level $level should have tiles", data.initialTiles.isNotEmpty())
             assertTrue(
                 "Level $level must start with >= 1 clear move",
-                RayTracer.countAvailableMoves(data.size, data.initialTiles, data.portals) >= 1
+                RayTracer.countAvailableMoves(data.size, data.initialTiles, data.portals, maskSet, wallSet, deflectorMap) >= 1
             )
-            val solution = RayTracer.solveForward(data.size, data.initialTiles, data.portals)
-            assertNotNull("Level $level failed forward solvability verification", solution)
+            val solution = RayTracer.solve(data.size, data.initialTiles, data.portals, maskSet, wallSet, deflectorMap)
+            assertNotNull("Level $level failed solvability verification", solution)
             assertEquals(
                 "Solution for level $level must clear every tile",
                 data.initialTiles.size,
                 solution!!.size
             )
-            val maskSet = data.maskSet
             for (tile in data.initialTiles) {
                 assertTrue("Tile $tile outside mask on level $level", tile.pos in maskSet)
+                assertFalse("Tile $tile overlaps wall on level $level", tile.pos in wallSet)
+                assertFalse("Tile $tile overlaps deflector on level $level", tile.pos in deflectorMap)
             }
         }
     }
@@ -50,15 +57,43 @@ class LevelGeneratorTest {
         val lvl12 = LevelGenerator.generate(GameMode.CLASSIC, 12)
         assertTrue("Level 11+ includes portals", lvl12.portals.isNotEmpty())
 
+        val lvl18 = LevelGenerator.generate(GameMode.CLASSIC, 18)
+        assertTrue("Level 15+ includes deflectors", lvl18.deflectors.isNotEmpty())
+
         val lvl22 = LevelGenerator.generate(GameMode.CLASSIC, 22)
         assertTrue("Level 20+ includes linked twin arrows", lvl22.initialTiles.any { it.linkGroupId != null })
+
+        val lvl30 = LevelGenerator.generate(GameMode.CLASSIC, 30)
+        assertTrue("Level 28+ includes key/lock tiles", lvl30.initialTiles.any { it.isLocked && it.keyId == null } &&
+            lvl30.initialTiles.any { it.keyId != null })
 
         val lvl38 = LevelGenerator.generate(GameMode.CLASSIC, 38)
         assertTrue("Level 35+ includes ice-locked tiles", lvl38.initialTiles.any { it.isFrozen })
         assertNotNull(
             "Level 35+ remains mathematically solvable with ice tiles",
-            RayTracer.solveForward(lvl38.size, lvl38.initialTiles, lvl38.portals)
+            RayTracer.solve(lvl38.size, lvl38.initialTiles, lvl38.portals, lvl38.maskSet, lvl38.wallSet, lvl38.deflectorMap)
         )
+
+        val lvl45 = LevelGenerator.generate(GameMode.CLASSIC, 45)
+        assertTrue("Level 40+ includes spinners", lvl45.initialTiles.any { it.rotateOnNeighborClear })
+    }
+
+    @Test
+    fun midGameLevels_areTighterThanLegacyTrivialBoards() {
+        var totalOpenRatio = 0.0
+        var count = 0
+        for (level in 15..55) {
+            val data = LevelGenerator.generate(GameMode.CLASSIC, level)
+            val twins = data.initialTiles.count { it.linkGroupId != null } / 2
+            val groups = (data.initialTiles.size - twins).coerceAtLeast(1)
+            val moves = RayTracer.countAvailableMoves(
+                data.size, data.initialTiles, data.portals, data.maskSet, data.wallSet, data.deflectorMap
+            )
+            totalOpenRatio += moves.toDouble() / groups
+            count++
+        }
+        val avgOpen = totalOpenRatio / count
+        assertTrue("Expected avg Turn-1 open ratio <= 0.34, got $avgOpen", avgOpen <= 0.34)
     }
 
     @Test
@@ -77,7 +112,7 @@ class LevelGeneratorTest {
         for (offset in 0 until 30) {
             val date = start.plusDays(offset.toLong())
             val data = LevelGenerator.generateDaily(date)
-            val solution = RayTracer.solveForward(data.size, data.initialTiles, data.portals)
+            val solution = RayTracer.solve(data.size, data.initialTiles, data.portals, data.maskSet, data.wallSet, data.deflectorMap)
             assertNotNull("Daily puzzle for $date failed solvability check", solution)
             assertEquals(data.initialTiles.size, solution!!.size)
         }
@@ -117,7 +152,6 @@ class LevelGeneratorTest {
 
     @Test
     fun portalRayTracing_detectsInfiniteLoopCycle() {
-        // Linking LEFT edge of (0,0) to RIGHT edge of (0,3) creates a pure horizontal loop on row 0.
         val cyclePortal = PortalPair(
             pairId = 0,
             a = PortalEndpoint(CellPos(0, 0), Direction.LEFT),
@@ -135,7 +169,6 @@ class LevelGeneratorTest {
         assertFalse("Infinite portal loop must not be clear", result.isClear)
         assertTrue("Infinite portal loop must report isCycle = true", result.isCycle || result.blockerPos == loopingTile.pos)
 
-        // When no tile occupies row 0 starting at (0,0) heading LEFT, verify pure cycle flag:
         val emptyRowResult = RayTracer.traceRay(
             size = 4,
             start = CellPos(0, 2),
@@ -145,6 +178,94 @@ class LevelGeneratorTest {
         )
         assertFalse("Unobstructed infinite portal loop must not be clear", emptyRowResult.isClear)
         assertTrue("Unobstructed infinite portal loop must return isCycle = true", emptyRowResult.isCycle)
+    }
+
+    @Test
+    fun deflectorMirror_bouncesRayAndDetectsMirrorLoop() {
+        val slash = Deflector(CellPos(1, 3), DeflectorType.SLASH) // RIGHT -> UP
+        val deflectorMap = mapOf(slash.cell to slash.type)
+        val tile = Tile(1, 1, 0, Direction.RIGHT)
+        val clearRes = RayTracer.traceRay(
+            size = 5,
+            start = tile.pos,
+            direction = tile.direction,
+            occupied = mapOf(tile.pos to tile),
+            portalMap = emptyMap(),
+            deflectors = deflectorMap
+        )
+        assertTrue("Deflected ray heading UP from (1,3) should exit cleanly", clearRes.isClear)
+        assertEquals(listOf(CellPos(1, 3)), clearRes.bouncedDeflectors)
+
+        val blocker = Tile(2, 0, 3, Direction.LEFT)
+        val blockedRes = RayTracer.traceRay(
+            size = 5,
+            start = tile.pos,
+            direction = tile.direction,
+            occupied = mapOf(tile.pos to tile, blocker.pos to blocker),
+            portalMap = emptyMap(),
+            deflectors = deflectorMap
+        )
+        assertFalse("Deflected ray must be blocked by tile above mirror", blockedRes.isClear)
+        assertEquals(blocker.pos, blockedRes.blockerPos)
+    }
+
+    @Test
+    fun ringInteriorHole_blocksRayUnlessPortalAttached() {
+        val size = 6
+        val maskCells = LevelGenerator.buildMask(size, BoardMask.RING).toHashSet()
+        // Center hole on 6x6 RING is (2,2), (2,3), (3,2), (3,3)
+        val solidWalls = RayTracer.computeSolidWalls(size, maskCells, emptySet())
+        assertTrue(CellPos(2, 2) in solidWalls)
+
+        val t = Tile(1, 2, 1, Direction.RIGHT)
+        val blocked = RayTracer.traceRay(
+            size = size,
+            start = t.pos,
+            direction = t.direction,
+            occupied = mapOf(t.pos to t),
+            portalMap = emptyMap(),
+            maskCells = maskCells
+        )
+        assertFalse("Interior ring hole must block ray", blocked.isClear)
+        assertTrue("Interior ring hole must set hitWall = true", blocked.hitWall)
+
+        val interiorPortal = PortalPair(
+            pairId = 0,
+            a = PortalEndpoint(CellPos(2, 1), Direction.RIGHT),
+            b = PortalEndpoint(CellPos(0, 5), Direction.RIGHT)
+        )
+        val warped = RayTracer.traceRay(
+            size = size,
+            start = t.pos,
+            direction = t.direction,
+            occupied = mapOf(t.pos to t),
+            portalMap = RayTracer.buildPortalMap(listOf(interiorPortal)),
+            maskCells = maskCells
+        )
+        assertTrue("Interior portal on ring hole edge must warp cleanly", warped.isClear)
+        assertEquals(listOf(0), warped.usedPortalIds)
+    }
+
+    @Test
+    fun spinnerBacktrackingSolver_unlocksAndFindsOrderSensitiveSolution() {
+        // Tile 1 (spinner) faces LEFT into blocker Tile 2; clearing Tile 2 rotates Tile 1 CW from LEFT -> UP (clear!)
+        val spinner = Tile(1, 2, 2, Direction.LEFT, rotateOnNeighborClear = true)
+        val neighbor = Tile(2, 2, 1, Direction.LEFT)
+        val solution = RayTracer.solve(size = 5, tiles = listOf(spinner, neighbor), portals = emptyList())
+        assertNotNull("Spinner puzzle should be solvable when neighbor clears first", solution)
+        assertEquals(listOf(2, 1), solution)
+    }
+
+    @Test
+    fun keyUnlockAndMultiLayerIce_resolveCorrectly() {
+        val key = Tile(1, 1, 1, Direction.UP, keyId = 7)
+        val lock = Tile(2, 2, 2, Direction.RIGHT, lockId = 7)
+        val frozen2 = Tile(3, 1, 2, Direction.UP, iceLayers = 2)
+        val res1 = RayTracer.applyMoveEffects(listOf(lock, frozen2), listOf(key))
+        assertEquals(listOf(CellPos(1, 2)), res1.meltedPositions)
+        assertEquals(listOf(CellPos(2, 2)), res1.unlockedPositions)
+        assertFalse(res1.updatedTiles.first { it.id == 2 }.isLocked)
+        assertEquals(1, res1.updatedTiles.first { it.id == 3 }.iceLayers)
     }
 
     @Test
@@ -167,24 +288,27 @@ class LevelGeneratorTest {
             size = level18.size,
             remainingTiles = level18.initialTiles,
             portals = level18.portals,
-            saltSeed = 42L
+            saltSeed = 42L,
+            maskCells = level18.maskSet,
+            wallCells = level18.wallSet,
+            deflectors = level18.deflectorMap
         )
         assertNotNull("Level 18 reshuffle should produce a solvable board", reshuffled18)
         assertEquals(level18.initialTiles.size, reshuffled18!!.size)
-        assertNotNull(RayTracer.solveForward(level18.size, reshuffled18, level18.portals))
+        assertNotNull(RayTracer.solve(level18.size, reshuffled18, level18.portals, level18.maskSet, level18.wallSet, level18.deflectorMap))
 
-        val level38 = LevelGenerator.generate(GameMode.CLASSIC, 38)
-        assertTrue(level38.portals.isNotEmpty())
-        assertTrue(level38.initialTiles.any { it.linkGroupId != null })
-        assertTrue(level38.initialTiles.any { it.isFrozen })
-        val reshuffled38 = LevelGenerator.reshuffleRemaining(
-            size = level38.size,
-            remainingTiles = level38.initialTiles,
-            portals = level38.portals,
-            saltSeed = 1337L
+        val level45 = LevelGenerator.generate(GameMode.CLASSIC, 45)
+        val reshuffled45 = LevelGenerator.reshuffleRemaining(
+            size = level45.size,
+            remainingTiles = level45.initialTiles,
+            portals = level45.portals,
+            saltSeed = 1337L,
+            maskCells = level45.maskSet,
+            wallCells = level45.wallSet,
+            deflectors = level45.deflectorMap
         )
-        assertNotNull("Level 38 (portals + twins + ice) reshuffle should produce a solvable board", reshuffled38)
-        assertEquals(level38.initialTiles.size, reshuffled38!!.size)
-        assertNotNull(RayTracer.solveForward(level38.size, reshuffled38, level38.portals))
+        assertNotNull("Level 45 (all mechanics) reshuffle should produce a solvable board", reshuffled45)
+        assertEquals(level45.initialTiles.size, reshuffled45!!.size)
+        assertNotNull(RayTracer.solve(level45.size, reshuffled45, level45.portals, level45.maskSet, level45.wallSet, level45.deflectorMap))
     }
 }

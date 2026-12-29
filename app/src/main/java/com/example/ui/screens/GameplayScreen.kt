@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -34,6 +36,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AcUnit
+import androidx.compose.material.icons.rounded.Autorenew
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.Favorite
@@ -49,6 +52,7 @@ import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarOutline
+import androidx.compose.material.icons.rounded.VpnKey
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
@@ -184,7 +188,6 @@ fun GameplayScreen(
                             onGoHome = onGoHome,
                             onToggleSound = onToggleSound,
                             onToggleMusic = onToggleMusic,
-                            onHint = { onHint(view) },
                             onUndo = { onUndo(view) },
                             onShuffle = { onShuffle(view) }
                         )
@@ -207,7 +210,6 @@ fun GameplayScreen(
                         onGoHome = onGoHome,
                         onToggleSound = onToggleSound,
                         onToggleMusic = onToggleMusic,
-                        onHint = { onHint(view) },
                         onUndo = { onUndo(view) },
                         onShuffle = { onShuffle(view) },
                         modifier = Modifier
@@ -249,7 +251,7 @@ fun GameplayScreen(
             }
         }
 
-        // Hairline-separated Anchored Adaptive Banner
+        // Hairline-separated slim 50dp Banner strip
         BannerAdSlot(adManager = adManager)
         }
     }
@@ -370,6 +372,7 @@ fun GameplayScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun GameplayTopHud(
     state: SlipPathUiState,
@@ -377,7 +380,6 @@ private fun GameplayTopHud(
     onGoHome: () -> Unit,
     onToggleSound: () -> Unit,
     onToggleMusic: () -> Unit,
-    onHint: () -> Unit,
     onUndo: () -> Unit,
     onShuffle: () -> Unit,
     modifier: Modifier = Modifier
@@ -399,7 +401,12 @@ private fun GameplayTopHud(
                 modifier = Modifier.testTag("home_button")
             )
 
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
                 val title = when (active?.data?.mode) {
                     GameMode.DAILY -> "Daily #${active.data.displayNumber}"
                     GameMode.ZEN -> "Zen ${active.data.displayNumber}"
@@ -408,31 +415,30 @@ private fun GameplayTopHud(
                 Text(
                     text = title,
                     style = MaterialTheme.typography.headlineSmall,
-                    color = palette.onBackground
+                    color = palette.onBackground,
+                    maxLines = 1
                 )
-                if (active != null) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                if (active != null && active.data.complexityRating >= 2) {
+                    val (tierRes, tierColor) = when (active.data.complexityRating) {
+                        2 -> R.string.difficulty_medium to palette.arrowRight
+                        3 -> R.string.difficulty_hard to palette.warningText
+                        4 -> R.string.difficulty_expert to palette.arrowLeft
+                        else -> R.string.difficulty_master to palette.portalA
+                    }
+                    Surface(
+                        color = tierColor.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(50),
+                        border = BorderStroke(1.dp, tierColor.copy(alpha = 0.50f)),
+                        modifier = Modifier.padding(top = 2.dp)
                     ) {
                         Text(
-                            text = ScoringEngine.formatDuration(active.elapsedSeconds),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.onMuted
+                            text = stringResource(tierRes),
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = tierColor,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 1.dp)
                         )
-                        if (active.combo >= 2) {
-                            Text(
-                                text = "${active.combo}x COMBO",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = palette.primary
-                            )
-                        }
                     }
-                    ComboRhythmMeter(
-                        combo = active.combo,
-                        lastClearTimeMs = active.lastClearTimeMs,
-                        isClearing = active.isLevelClearing
-                    )
                 }
             }
 
@@ -449,6 +455,65 @@ private fun GameplayTopHud(
                     contentDescription = stringResource(R.string.toggle_sound_cd),
                     onClick = onToggleSound,
                     modifier = Modifier.testTag("gameplay_sound_toggle")
+                )
+            }
+        }
+
+        if (active != null) {
+            val bestScore = state.progress.bestScores["${active.data.mode}_${active.data.levelNumber}"] ?: 0
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Surface(
+                    color = palette.card.copy(alpha = if (palette.isDark) 0.72f else 0.88f),
+                    shape = RoundedCornerShape(50),
+                    border = BorderStroke(1.dp, palette.outline.copy(alpha = 0.65f))
+                ) {
+                    FlowRow(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = ScoringEngine.formatDuration(active.elapsedSeconds),
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (active.data.parTimeSeconds > 0 && active.elapsedSeconds > active.data.parTimeSeconds) {
+                                palette.warningText
+                            } else palette.onBackground
+                        )
+                        if (active.data.parTimeSeconds > 0) {
+                            Text(
+                                text = stringResource(R.string.par_time_label, ScoringEngine.formatDuration(active.data.parTimeSeconds)),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.onMuted
+                            )
+                        }
+                        Text(
+                            text = "${active.score} pts",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = palette.primary
+                        )
+                        if (bestScore > 0) {
+                            Text(
+                                text = stringResource(R.string.best_score_label, bestScore),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.onMuted
+                            )
+                        }
+                        if (active.combo >= 2) {
+                            Text(
+                                text = "${active.combo}x COMBO",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                color = palette.warningText
+                            )
+                        }
+                    }
+                }
+                ComboRhythmMeter(
+                    combo = active.combo,
+                    lastClearTimeMs = active.lastClearTimeMs,
+                    isClearing = active.isLevelClearing
                 )
             }
         }
@@ -500,14 +565,6 @@ private fun GameplayTopHud(
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    HudIconBadgeButton(
-                        icon = Icons.Rounded.Lightbulb,
-                        contentDescription = stringResource(R.string.action_hint),
-                        badgeCount = state.progress.hints,
-                        tint = palette.warning,
-                        onClick = onHint,
-                        modifier = Modifier.testTag("hud_hint_button")
-                    )
                     HudIconBadgeButton(
                         icon = Icons.AutoMirrored.Rounded.Undo,
                         contentDescription = stringResource(R.string.action_undo),
@@ -577,6 +634,7 @@ private fun ComboRhythmMeter(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BoardArea(
     state: SlipPathUiState,
@@ -585,12 +643,19 @@ private fun BoardArea(
     onTileTap: (Tile) -> Unit
 ) {
     val palette = LocalSlipPathPalette.current
-    val maskSet = remember(active.data.levelNumber, active.data.mode) {
-        active.data.maskSet
-    }
-    val onboardingStarterId = remember(active.data.levelNumber, active.data.mode, active.movesTaken) {
+    val maskSet = remember(active.data) { active.data.maskSet }
+    val wallSet = remember(active.data) { active.data.wallSet }
+    val deflectorMap = remember(active.data) { active.data.deflectorMap }
+    val onboardingStarterId = remember(active.data, active.movesTaken) {
         if (active.data.mode == GameMode.CLASSIC && active.data.levelNumber == 1 && active.movesTaken == 0) {
-            RayTracer.findNextHintTileId(active.data.size, active.tiles, active.data.portals)
+            RayTracer.findNextHintTileId(
+                size = active.data.size,
+                tiles = active.tiles,
+                portals = active.data.portals,
+                maskCells = maskSet,
+                wallCells = wallSet,
+                deflectors = deflectorMap
+            )
         } else null
     }
 
@@ -616,16 +681,20 @@ private fun BoardArea(
         }
 
         val hasPortals = active.data.portals.isNotEmpty()
+        val hasMirrors = active.data.deflectors.isNotEmpty()
         val hasTwins = remember(active.tiles) { active.tiles.any { it.linkGroupId != null } }
         val hasIce = remember(active.tiles) { active.tiles.any { it.isFrozen } }
-        if (onboardingStarterId == null && (hasPortals || hasTwins || hasIce)) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
+        val hasLocks = remember(active.tiles) { active.tiles.any { it.isLocked || it.keyId != null } }
+        val hasSpinners = remember(active.tiles) { active.tiles.any { it.rotateOnNeighborClear } }
+        if (onboardingStarterId == null && (hasPortals || hasMirrors || hasTwins || hasIce || hasLocks || hasSpinners)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
                 modifier = Modifier.padding(bottom = 8.dp)
             ) {
                 if (hasPortals) TwistTag(stringResource(R.string.twist_portals), palette.portalA)
-                if (hasTwins) TwistTag(stringResource(R.string.twist_linked_twins), palette.onBackground)
+                if (hasMirrors) TwistTag(stringResource(R.string.twist_mirrors), palette.arrowRight)
+                if (hasTwins) TwistTag(stringResource(R.string.twist_linked_twins), palette.primary)
                 if (hasIce) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -644,6 +713,42 @@ private fun BoardArea(
                         )
                     }
                 }
+                if (hasLocks) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.VpnKey,
+                            contentDescription = null,
+                            tint = palette.warning,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.twist_locks),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.onMuted
+                        )
+                    }
+                }
+                if (hasSpinners) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Autorenew,
+                            contentDescription = null,
+                            tint = palette.primary,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.twist_spinners),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.onMuted
+                        )
+                    }
+                }
             }
         }
 
@@ -652,6 +757,8 @@ private fun BoardArea(
             maskCells = maskSet,
             tiles = active.tiles,
             portals = active.data.portals,
+            deflectors = active.data.deflectors,
+            wallCells = wallSet,
             hintTileIds = active.hintTileIds,
             onboardingTileId = onboardingStarterId,
             colorBlindCues = state.progress.colorBlindCuesEnabled,
@@ -663,6 +770,8 @@ private fun BoardArea(
             particles = state.particles,
             flashes = state.flashes,
             thawPops = state.thawPops,
+            unlockPops = state.unlockPops,
+            rotatePops = state.rotatePops,
             recoilAnim = state.recoilAnim,
             trayRipple = state.trayRipple,
             popups = state.popups,
@@ -825,6 +934,42 @@ private fun LevelCompleteDialog(
                     }
                 }
 
+                if (active.isNewBestScore || active.beatParTime) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (active.isNewBestScore) {
+                            Surface(
+                                color = palette.primary.copy(alpha = 0.16f),
+                                shape = RoundedCornerShape(50),
+                                border = BorderStroke(1.dp, palette.primary.copy(alpha = 0.55f))
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.new_best_score_badge),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                    color = palette.primary,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                        if (active.parBonusCoins > 0) {
+                            Surface(
+                                color = palette.success.copy(alpha = 0.16f),
+                                shape = RoundedCornerShape(50),
+                                border = BorderStroke(1.dp, palette.success.copy(alpha = 0.55f))
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.par_bonus_badge, active.parBonusCoins),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                    color = palette.success,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     val starFlags = listOf(showStar1, showStar2, showStar3)
                     for (i in 1..3) {
@@ -848,6 +993,12 @@ private fun LevelCompleteDialog(
                         )
                     }
                 }
+
+                Text(
+                    text = "${stringResource(R.string.score_label)}: ${active.score}",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = palette.onBackground
+                )
 
                 val rewardText = when {
                     active.isReplay && active.lastCoinsEarned > 0 ->

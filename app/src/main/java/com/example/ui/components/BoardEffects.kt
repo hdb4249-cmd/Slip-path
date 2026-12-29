@@ -66,6 +66,21 @@ data class ThawPopAnim(
 )
 
 @Immutable
+data class UnlockPopAnim(
+    val cell: CellPos,
+    val startNanos: Long,
+    val durationNanos: Long = 340_000_000L
+)
+
+@Immutable
+data class RotatePopAnim(
+    val tileId: Int,
+    val fromDegrees: Float,
+    val startNanos: Long,
+    val durationNanos: Long = 280_000_000L
+)
+
+@Immutable
 data class BoardRecoilAnim(
     val direction: Direction,
     val startNanos: Long,

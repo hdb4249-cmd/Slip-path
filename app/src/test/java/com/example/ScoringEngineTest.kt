@@ -91,4 +91,42 @@ class ScoringEngineTest {
         assertEquals(0, ScoringEngine.calculateClassicCompletionReward(boardSize = 6, previousStars = 3, earnedStars = 3))
         assertEquals(0, ScoringEngine.calculateClassicCompletionReward(boardSize = 6, previousStars = 2, earnedStars = 1))
     }
+
+    @Test
+    fun calculateParBonusCoins_awardsOnlyFirstClearOrDailyWithinPar() {
+        assertEquals(
+            ScoringEngine.PAR_TIME_BONUS_COINS,
+            ScoringEngine.calculateParBonusCoins(GameMode.CLASSIC, elapsedSeconds = 40, parTimeSeconds = 45, isReplay = false, previousStars = 0)
+        )
+        assertEquals(
+            0,
+            ScoringEngine.calculateParBonusCoins(GameMode.CLASSIC, elapsedSeconds = 46, parTimeSeconds = 45, isReplay = false, previousStars = 0)
+        )
+        assertEquals(
+            0,
+            ScoringEngine.calculateParBonusCoins(GameMode.CLASSIC, elapsedSeconds = 30, parTimeSeconds = 45, isReplay = true, previousStars = 2)
+        )
+        assertEquals(
+            0,
+            ScoringEngine.calculateParBonusCoins(GameMode.ZEN, elapsedSeconds = 20, parTimeSeconds = 45, isReplay = false, previousStars = 0)
+        )
+        assertEquals(
+            ScoringEngine.PAR_TIME_BONUS_COINS,
+            ScoringEngine.calculateParBonusCoins(GameMode.DAILY, elapsedSeconds = 45, parTimeSeconds = 45, isReplay = false, previousStars = 0)
+        )
+    }
+
+    @Test
+    fun dailyShareCard_includesOptionalScoreAndParBadge() {
+        val share = ScoringEngine.buildDailyShareCard(
+            dailyNumber = 15,
+            mistakes = 0,
+            elapsedSeconds = 38,
+            streak = 7,
+            score = 4800,
+            beatPar = true
+        )
+        assertTrue(share.contains("4800 pts"))
+        assertTrue(share.contains("PAR"))
+    }
 }

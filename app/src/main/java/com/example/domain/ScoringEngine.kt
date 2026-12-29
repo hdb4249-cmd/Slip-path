@@ -63,6 +63,8 @@ object ScoringEngine {
         return base + starBonus + modeBonus
     }
 
+    const val PAR_TIME_BONUS_COINS = 10
+
     /**
      * Awards full coins on first clear, and only +10 per newly earned star on Classic replays.
      */
@@ -72,6 +74,18 @@ object ScoringEngine {
         }
         val deltaStars = (earnedStars.coerceIn(1, 3) - previousStars.coerceIn(0, 3)).coerceAtLeast(0)
         return deltaStars * 10
+    }
+
+    fun calculateParBonusCoins(
+        mode: GameMode,
+        elapsedSeconds: Int,
+        parTimeSeconds: Int,
+        isReplay: Boolean,
+        previousStars: Int
+    ): Int {
+        if (mode == GameMode.ZEN || parTimeSeconds <= 0) return 0
+        if (elapsedSeconds > parTimeSeconds) return 0
+        return if (!isReplay || previousStars == 0) PAR_TIME_BONUS_COINS else 0
     }
 
     fun formatDuration(totalSeconds: Int): String {
@@ -85,7 +99,9 @@ object ScoringEngine {
         dailyNumber: Int,
         mistakes: Int,
         elapsedSeconds: Int,
-        streak: Int
+        streak: Int,
+        score: Int = 0,
+        beatPar: Boolean = false
     ): String {
         val stars = calculateStars(GameMode.DAILY, mistakes)
         val starRow = "★".repeat(stars) + "☆".repeat(3 - stars)
@@ -95,9 +111,11 @@ object ScoringEngine {
             else -> "🟩🟩🟨🟥"
         }
         val mistakeWord = if (mistakes == 1) "mistake" else "mistakes"
+        val parTag = if (beatPar) " • ⚡PAR" else ""
+        val scoreTag = if (score > 0) " • $score pts" else ""
         return buildString {
-            appendLine("SlipPath Daily #$dailyNumber • $mistakes $mistakeWord • ${formatDuration(elapsedSeconds)}")
-            appendLine("$statusBar  $starRow")
+            appendLine("SlipPath Daily #$dailyNumber • $mistakes $mistakeWord • ${formatDuration(elapsedSeconds)}$parTag")
+            appendLine("$statusBar  $starRow$scoreTag")
             append("🔥 Streak: $streak • #SlipPath")
         }
     }

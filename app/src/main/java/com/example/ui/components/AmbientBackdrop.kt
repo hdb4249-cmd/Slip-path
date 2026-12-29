@@ -23,6 +23,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.withTransform
 import com.example.ui.theme.LocalSlipPathPalette
 import kotlin.math.PI
 import kotlin.math.cos
@@ -133,6 +134,31 @@ fun AmbientBackdrop(
     }
 
     val diamondPath = remember { Path() }
+    val orbAlphaPrimary = (if (palette.isDark) 0.20f else 0.13f) * intensity
+    val orbAlphaSecondary = (if (palette.isDark) 0.15f else 0.10f) * intensity
+    val orbAlphaTertiary = (if (palette.isDark) 0.11f else 0.08f) * intensity
+
+    val orbBrush1 = remember(palette.primary, orbAlphaPrimary) {
+        Brush.radialGradient(
+            colors = listOf(palette.primary.copy(alpha = orbAlphaPrimary), Color.Transparent),
+            center = Offset.Zero,
+            radius = 1f
+        )
+    }
+    val orbBrush2 = remember(palette.arrowRight, orbAlphaSecondary) {
+        Brush.radialGradient(
+            colors = listOf(palette.arrowRight.copy(alpha = orbAlphaSecondary), Color.Transparent),
+            center = Offset.Zero,
+            radius = 1f
+        )
+    }
+    val orbBrush3 = remember(palette.portalA, orbAlphaTertiary) {
+        Brush.radialGradient(
+            colors = listOf(palette.portalA.copy(alpha = orbAlphaTertiary), Color.Transparent),
+            center = Offset.Zero,
+            radius = 1f
+        )
+    }
 
     Box(
         modifier = modifier
@@ -145,54 +171,41 @@ fun AmbientBackdrop(
             val minDim = size.minDimension
             val angle = driftPhase * 2f * PI.toFloat()
 
-            val orbAlphaPrimary = (if (palette.isDark) 0.18f else 0.12f) * intensity
-            val orbAlphaSecondary = (if (palette.isDark) 0.14f else 0.09f) * intensity
-            val orbAlphaTertiary = (if (palette.isDark) 0.10f else 0.07f) * intensity
-
             val orb1Center = Offset(
                 x = w * (0.36f + 0.18f * cos(angle)),
                 y = h * (0.24f + 0.06f * sin(angle))
             )
             val orb1Radius = minDim * 0.85f
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(palette.primary.copy(alpha = orbAlphaPrimary), Color.Transparent),
-                    center = orb1Center,
-                    radius = orb1Radius
-                ),
-                center = orb1Center,
-                radius = orb1Radius
-            )
+            withTransform({
+                translate(orb1Center.x, orb1Center.y)
+                scale(orb1Radius, orb1Radius, pivot = Offset.Zero)
+            }) {
+                drawCircle(brush = orbBrush1, center = Offset.Zero, radius = 1f)
+            }
 
             val orb2Center = Offset(
                 x = w * (0.72f - 0.16f * sin(angle * 0.9f)),
                 y = h * (0.72f + 0.08f * cos(angle))
             )
             val orb2Radius = minDim * 0.78f
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(palette.arrowRight.copy(alpha = orbAlphaSecondary), Color.Transparent),
-                    center = orb2Center,
-                    radius = orb2Radius
-                ),
-                center = orb2Center,
-                radius = orb2Radius
-            )
+            withTransform({
+                translate(orb2Center.x, orb2Center.y)
+                scale(orb2Radius, orb2Radius, pivot = Offset.Zero)
+            }) {
+                drawCircle(brush = orbBrush2, center = Offset.Zero, radius = 1f)
+            }
 
             val orb3Center = Offset(
                 x = w * (0.18f + 0.10f * sin(angle + 1.4f)),
                 y = h * (0.62f - 0.09f * cos(angle + 0.6f))
             )
             val orb3Radius = minDim * 0.62f
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colors = listOf(palette.portalA.copy(alpha = orbAlphaTertiary), Color.Transparent),
-                    center = orb3Center,
-                    radius = orb3Radius
-                ),
-                center = orb3Center,
-                radius = orb3Radius
-            )
+            withTransform({
+                translate(orb3Center.x, orb3Center.y)
+                scale(orb3Radius, orb3Radius, pivot = Offset.Zero)
+            }) {
+                drawCircle(brush = orbBrush3, center = Offset.Zero, radius = 1f)
+            }
 
             val densityScale = density
             for (mote in motes) {

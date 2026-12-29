@@ -29,8 +29,10 @@ import com.example.ui.components.FloatingTextPopup
 import com.example.ui.components.FlyingTileAnim
 import com.example.ui.components.HintRayAnim
 import com.example.ui.components.ParticleBurst
+import com.example.ui.components.RotatePopAnim
 import com.example.ui.components.ThawPopAnim
 import com.example.ui.components.TrayRippleWave
+import com.example.ui.components.UnlockPopAnim
 import com.example.ui.theme.SlipPathPalette
 import com.example.ui.theme.SlipPathPalettes
 import kotlinx.coroutines.Dispatchers
@@ -47,6 +49,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
 import kotlin.math.hypot
+import kotlin.math.roundToInt
 
 enum class ScreenRoute { HOME, GAMEPLAY }
 
@@ -77,9 +80,12 @@ data class ActiveLevelState(
     val hintTileIds: Set<Int> = emptySet(),
     val doubleCoinsClaimed: Boolean = false,
     val lastCoinsEarned: Int = 0,
+    val parBonusCoins: Int = 0,
     val lastStarsEarned: Int = 3,
     val isReplay: Boolean = false,
     val isNewDailyBest: Boolean = false,
+    val isNewBestScore: Boolean = false,
+    val beatParTime: Boolean = false,
     val shareCardText: String? = null,
     val isLevelClearing: Boolean = false,
     val levelSpawnNanos: Long = System.nanoTime()
@@ -103,6 +109,8 @@ data class SlipPathUiState(
     val particles: List<ParticleBurst> = emptyList(),
     val flashes: List<FlashPulse> = emptyList(),
     val thawPops: List<ThawPopAnim> = emptyList(),
+    val unlockPops: List<UnlockPopAnim> = emptyList(),
+    val rotatePops: List<RotatePopAnim> = emptyList(),
     val recoilAnim: BoardRecoilAnim? = null,
     val trayRipple: TrayRippleWave? = null,
     val popups: List<FloatingTextPopup> = emptyList()
@@ -142,6 +150,7 @@ class SlipPathViewModel(
     private var timerJob: Job? = null
     private var levelGenJob: Job? = null
     private var clearFinaleJob: Job? = null
+    private var animCleanupJob: Job? = null
     private var lastMusicSettings: Triple<String, Boolean, Float>? = null
     private var lastPreviewMusicVolume: Float = 0.45f
     private var burstSeed = 1
@@ -226,6 +235,8 @@ class SlipPathViewModel(
         levelGenJob = null
         clearFinaleJob?.cancel()
         clearFinaleJob = null
+        animCleanupJob?.cancel()
+        animCleanupJob = null
         persistActiveSession()
         stopTimer()
         _uiState.update {
@@ -241,6 +252,8 @@ class SlipPathViewModel(
                 particles = emptyList(),
                 flashes = emptyList(),
                 thawPops = emptyList(),
+                unlockPops = emptyList(),
+                rotatePops = emptyList(),
                 recoilAnim = null,
                 trayRipple = null,
                 popups = emptyList()
@@ -253,6 +266,8 @@ class SlipPathViewModel(
         levelGenJob = null
         clearFinaleJob?.cancel()
         clearFinaleJob = null
+        animCleanupJob?.cancel()
+        animCleanupJob = null
         val levelData = LevelData(
             mode = saved.mode,
             levelNumber = saved.levelNumber,
@@ -262,7 +277,11 @@ class SlipPathViewModel(
             portals = saved.portals,
             initialTiles = saved.initialTiles,
             initialSolutionOrder = emptyList(),
-            displayNumber = saved.displayNumber
+            displayNumber = saved.displayNumber,
+            deflectors = saved.deflectors,
+            wallCells = saved.wallCells,
+            parTimeSeconds = saved.parTimeSeconds,
+            complexityRating = saved.complexityRating
         )
         val initialOverlay = if (saved.mode != GameMode.ZEN && saved.heartsRemaining <= 0) {
             GameplayOverlay.OUT_OF_HEARTS
@@ -271,6 +290,13 @@ class SlipPathViewModel(
         }
         val isReplay = saved.mode == GameMode.CLASSIC &&
             saved.levelNumber < _uiState.value.progress.highestClassicLevel
+        // Restore combo only when time remains in the window so HUD never displays a phantom expired combo
+        val hasLiveCombo = saved.remainingComboMs > 0L && saved.combo > 0
+        val restoredCombo = if (hasLiveCombo) saved.combo else 0
+        val restoredLastClearMs = if (hasLiveCombo) {
+            System.currentTimeMillis() - (ScoringEngine.COMBO_WINDOW_MS - saved.remainingComboMs.coerceAtMost(ScoringEngine.COMBO_WINDOW_MS))
+        } else 0L
+
         _uiState.update {
             it.copy(
                 route = ScreenRoute.GAMEPLAY,
@@ -284,7 +310,8 @@ class SlipPathViewModel(
                     mistakes = saved.mistakes,
                     elapsedSeconds = saved.elapsedSeconds,
                     score = saved.score,
-                    combo = saved.combo,
+                    combo = restoredCombo,
+                    lastClearTimeMs = restoredLastClearMs,
                     undosLeft = saved.undosLeft,
                     shufflesLeft = saved.shufflesLeft,
                     revivedThisLevel = saved.revivedThisLevel,
@@ -300,6 +327,8 @@ class SlipPathViewModel(
                 particles = emptyList(),
                 flashes = emptyList(),
                 thawPops = emptyList(),
+                unlockPops = emptyList(),
+                rotatePops = emptyList(),
                 recoilAnim = null,
                 trayRipple = null,
                 popups = emptyList()
@@ -316,6 +345,8 @@ class SlipPathViewModel(
         levelGenJob?.cancel()
         clearFinaleJob?.cancel()
         clearFinaleJob = null
+        animCleanupJob?.cancel()
+        animCleanupJob = null
         stopTimer()
         _uiState.update {
             it.copy(
@@ -329,6 +360,8 @@ class SlipPathViewModel(
                 particles = emptyList(),
                 flashes = emptyList(),
                 thawPops = emptyList(),
+                unlockPops = emptyList(),
+                rotatePops = emptyList(),
                 recoilAnim = null,
                 trayRipple = null,
                 popups = emptyList()
@@ -406,8 +439,34 @@ class SlipPathViewModel(
             return
         }
 
+        val lockedTile = group.firstOrNull { it.isLocked }
+        if (lockedTile != null) {
+            val matchingKeyCells = active.tiles.filter { it.keyId == lockedTile.lockId }.map { it.pos }
+            handleBlockedTap(
+                active = active,
+                group = group,
+                recoilDir = tile.direction,
+                blockerCells = matchingKeyCells,
+                rayAnims = emptyList(),
+                view = view,
+                hintMsgRes = R.string.msg_locked_tile
+            )
+            return
+        }
+
         val portalMap = RayTracer.buildPortalMap(active.data.portals)
-        val eval = RayTracer.evaluateGroup(active.data.size, group, active.tiles, portalMap)
+        val maskSet = active.data.maskSet
+        val wallSet = active.data.wallSet
+        val deflectorMap = active.data.deflectorMap
+        val eval = RayTracer.evaluateGroup(
+            size = active.data.size,
+            group = group,
+            allTiles = active.tiles,
+            portalMap = portalMap,
+            maskCells = maskSet,
+            wallCells = wallSet,
+            deflectors = deflectorMap
+        )
         val allClear = eval.values.all { it.isClear }
 
         if (!allClear) {
@@ -428,7 +487,7 @@ class SlipPathViewModel(
             return
         }
 
-        // CLEAR! Launch animation, portal warp bursts, ice shards, harmonic chime & undo snapshot
+        // CLEAR! Launch animation, portal warp bursts, deflector sparks, ice shards, unlocks, spins & harmonic chime
         val nowNanos = System.nanoTime()
         val nowMs = System.currentTimeMillis()
         val scoreRes = ScoringEngine.evaluateClear(
@@ -439,6 +498,7 @@ class SlipPathViewModel(
         )
 
         val usedPortal = eval.values.any { it.usedPortalIds.isNotEmpty() }
+        val usedDeflector = eval.values.any { it.bouncedDeflectors.isNotEmpty() }
         if (usedPortal) {
             soundEngine.playWarp(view)
         } else {
@@ -446,11 +506,18 @@ class SlipPathViewModel(
         }
 
         val groupIds = group.map { it.id }.toHashSet()
-        val clearedPositions = group.map { it.pos }
         val remainingRaw = active.tiles.filterNot { it.id in groupIds }
-        val (remainingTiles, meltedPositions) = RayTracer.meltAdjacentIce(remainingRaw, clearedPositions)
+        val effects = RayTracer.applyMoveEffects(remainingRaw, group)
+        val remainingTiles = effects.updatedTiles
+        val meltedPositions = effects.meltedPositions
+        val unlockedPositions = effects.unlockedPositions
+        val rotatedPositions = effects.rotatedPositions
+
         if (meltedPositions.isNotEmpty()) {
             soundEngine.playIceMelt()
+        }
+        if (unlockedPositions.isNotEmpty() && !usedPortal) {
+            soundEngine.playWarp()
         }
 
         val palette = state.activePalette
@@ -459,8 +526,8 @@ class SlipPathViewModel(
                 FlyingTileAnim(tile = t, segments = ray.segments, startNanos = nowNanos)
             }
         }
-        val newParticles = ArrayList<ParticleBurst>(group.size + meltedPositions.size + 2)
-        val newFlashes = ArrayList<FlashPulse>(meltedPositions.size + 4)
+        val newParticles = ArrayList<ParticleBurst>(group.size + meltedPositions.size + unlockedPositions.size + 4)
+        val newFlashes = ArrayList<FlashPulse>(meltedPositions.size + unlockedPositions.size + 6)
 
         for (t in group) {
             newParticles.add(
@@ -472,10 +539,10 @@ class SlipPathViewModel(
                     seed = burstSeed++
                 )
             )
-            // Portal entry + delayed exit bursts based on exact segment-length fraction
             val ray = eval[t.id]
             if (ray != null && ray.segments.size >= 2) {
                 spawnPortalBursts(ray.segments, active.data.portals, palette, nowNanos, newFlashes, newParticles)
+                spawnDeflectorSparks(ray.segments, palette, nowNanos, newFlashes, newParticles)
             }
         }
 
@@ -496,8 +563,42 @@ class SlipPathViewModel(
             newThawPops.add(ThawPopAnim(cell = pos, startNanos = nowNanos))
         }
 
+        val newUnlockPops = ArrayList<UnlockPopAnim>(unlockedPositions.size)
+        for (pos in unlockedPositions) {
+            newFlashes.add(FlashPulse(cell = pos, color = palette.warning, startNanos = nowNanos))
+            newParticles.add(
+                ParticleBurst(
+                    originRow = pos.row.toFloat(),
+                    originCol = pos.col.toFloat(),
+                    color = palette.warning,
+                    startNanos = nowNanos,
+                    seed = burstSeed++,
+                    durationNanos = 460_000_000L
+                )
+            )
+            newUnlockPops.add(UnlockPopAnim(cell = pos, startNanos = nowNanos))
+        }
+
+        val prevById = remainingRaw.associateBy { it.id }
+        val newRotatePops = ArrayList<RotatePopAnim>(rotatedPositions.size)
+        for (pos in rotatedPositions) {
+            val nextTile = remainingTiles.firstOrNull { it.pos == pos } ?: continue
+            val prevTile = prevById[nextTile.id] ?: continue
+            newFlashes.add(FlashPulse(cell = pos, color = palette.primary, startNanos = nowNanos, durationNanos = 320_000_000L))
+            // Visual delta from previous direction into new CW direction (-90° * turns)
+            val cwSteps = ((nextTile.direction.ordinal - prevTile.direction.ordinal) + 4) % 4
+            val fromDeg = when (prevTile.direction to nextTile.direction) {
+                Direction.UP to Direction.RIGHT,
+                Direction.RIGHT to Direction.DOWN,
+                Direction.DOWN to Direction.LEFT,
+                Direction.LEFT to Direction.UP -> -90f
+                else -> -90f * cwSteps.coerceAtLeast(1)
+            }
+            newRotatePops.add(RotatePopAnim(tileId = nextTile.id, fromDegrees = fromDeg, startNanos = nowNanos))
+        }
+
         val anchor = group.first()
-        val newPopups = ArrayList<FloatingTextPopup>(3)
+        val newPopups = ArrayList<FloatingTextPopup>(4)
         newPopups.add(
             FloatingTextPopup(
                 id = nextPopupId++,
@@ -532,6 +633,18 @@ class SlipPathViewModel(
                     isCombo = true
                 )
             )
+        } else if (usedDeflector) {
+            newPopups.add(
+                FloatingTextPopup(
+                    id = nextPopupId++,
+                    originRow = (anchor.row - 0.55f).coerceAtLeast(0.15f),
+                    originCol = anchor.col.toFloat(),
+                    text = "BOUNCE!",
+                    color = palette.arrowRight,
+                    startNanos = nowNanos,
+                    isCombo = true
+                )
+            )
         }
         for (pos in meltedPositions.take(1)) {
             newPopups.add(
@@ -546,12 +659,39 @@ class SlipPathViewModel(
                 )
             )
         }
+        for (pos in unlockedPositions.take(1)) {
+            newPopups.add(
+                FloatingTextPopup(
+                    id = nextPopupId++,
+                    originRow = pos.row.toFloat(),
+                    originCol = pos.col.toFloat(),
+                    text = "UNLOCK!",
+                    color = palette.warningText,
+                    startNanos = nowNanos,
+                    isCombo = true
+                )
+            )
+        }
+        for (pos in rotatedPositions.take(1)) {
+            newPopups.add(
+                FloatingTextPopup(
+                    id = nextPopupId++,
+                    originRow = pos.row.toFloat(),
+                    originCol = pos.col.toFloat(),
+                    text = "SPIN!",
+                    color = palette.primary,
+                    startNanos = nowNanos,
+                    isCombo = true
+                )
+            )
+        }
 
         val newUndoStack = (
             active.undoStack + SavedMoveSnapshot(
                 tiles = active.tiles,
                 movesTaken = active.movesTaken,
-                score = active.score
+                score = active.score,
+                combo = active.combo
             )
             ).takeLast(12)
 
@@ -577,15 +717,18 @@ class SlipPathViewModel(
                 particles = (it.particles.filter { p -> nowNanos - p.startNanos < p.delayNanos + p.durationNanos } + newParticles),
                 flashes = (it.flashes.filter { f -> nowNanos - f.startNanos < f.delayNanos + f.durationNanos } + newFlashes),
                 thawPops = (it.thawPops.filter { tp -> nowNanos - tp.startNanos < tp.durationNanos } + newThawPops),
+                unlockPops = (it.unlockPops.filter { up -> nowNanos - up.startNanos < up.durationNanos } + newUnlockPops),
+                rotatePops = (it.rotatePops.filter { rp -> nowNanos - rp.startNanos < rp.durationNanos } + newRotatePops),
                 hintRays = if (isBoardCleared || (active.hintTileIds.isNotEmpty() && groupIds.any { id -> id in active.hintTileIds })) {
                     emptyList()
                 } else {
                     it.hintRays.filter { h -> nowNanos - h.startNanos < h.durationNanos }
                 },
                 trayRipple = ripple ?: it.trayRipple,
-                popups = (it.popups.filter { pop -> nowNanos - pop.startNanos < pop.durationNanos } + newPopups).takeLast(10)
+                popups = (it.popups.filter { pop -> nowNanos - pop.startNanos < pop.durationNanos } + newPopups).takeLast(12)
             )
         }
+        scheduleAnimCleanup()
 
         if (isBoardCleared) {
             completeLevel(updatedActive, view)
@@ -618,18 +761,24 @@ class SlipPathViewModel(
             val portalId = seg.exitsViaPortalId ?: continue
             val pair = portals.firstOrNull { it.pairId == portalId } ?: continue
             val delayNanos = ((cumulative / totalLen) * animDurationNanos).toLong().coerceAtLeast(0L)
-            val exitPos = CellPos(seg.toRow.toInt().coerceAtLeast(0), seg.toCol.toInt().coerceAtLeast(0))
+            // Use roundToInt() so +/-0.55f edge offsets map back to the exact portal cell
+            val exitPos = CellPos(seg.toRow.roundToInt().coerceAtLeast(0), seg.toCol.roundToInt().coerceAtLeast(0))
             val nextSeg = segments[i + 1]
-            val enterPos = CellPos(nextSeg.fromRow.toInt().coerceAtLeast(0), nextSeg.fromCol.toInt().coerceAtLeast(0))
-            val entryColor = if (pair.a.cell == exitPos) palette.portalA else palette.portalB
-            val exitColor = if (entryColor == palette.portalA) palette.portalB else palette.portalA
+            val enterPos = CellPos(nextSeg.fromRow.roundToInt().coerceAtLeast(0), nextSeg.fromCol.roundToInt().coerceAtLeast(0))
+            val pairColor = when (portalId % 3) {
+                0 -> palette.portalA
+                1 -> palette.portalB
+                else -> palette.warning
+            }
+            val exitAccent = pairColor
+            val enterAccent = pairColor
 
-            outFlashes.add(FlashPulse(cell = exitPos, color = entryColor, startNanos = nowNanos, delayNanos = delayNanos))
+            outFlashes.add(FlashPulse(cell = exitPos, color = exitAccent, startNanos = nowNanos, delayNanos = delayNanos))
             outParticles.add(
                 ParticleBurst(
                     originRow = seg.toRow,
                     originCol = seg.toCol,
-                    color = entryColor,
+                    color = exitAccent,
                     startNanos = nowNanos,
                     seed = burstSeed++,
                     delayNanos = delayNanos,
@@ -637,19 +786,101 @@ class SlipPathViewModel(
                 )
             )
             outFlashes.add(
-                FlashPulse(cell = enterPos, color = exitColor, startNanos = nowNanos, delayNanos = delayNanos + 28_000_000L)
+                FlashPulse(cell = enterPos, color = enterAccent, startNanos = nowNanos, delayNanos = delayNanos + 28_000_000L)
             )
             outParticles.add(
                 ParticleBurst(
                     originRow = nextSeg.fromRow,
                     originCol = nextSeg.fromCol,
-                    color = exitColor,
+                    color = enterAccent,
                     startNanos = nowNanos,
                     seed = burstSeed++,
                     delayNanos = delayNanos + 28_000_000L,
                     durationNanos = 380_000_000L
                 )
             )
+        }
+    }
+
+    private fun spawnDeflectorSparks(
+        segments: List<RaySegment>,
+        palette: SlipPathPalette,
+        nowNanos: Long,
+        outFlashes: MutableList<FlashPulse>,
+        outParticles: MutableList<ParticleBurst>
+    ) {
+        val segLengths = FloatArray(segments.size)
+        var totalLen = 0f
+        for (i in segments.indices) {
+            val s = segments[i]
+            val d = hypot(s.toCol - s.fromCol, s.toRow - s.fromRow).coerceAtLeast(0.001f)
+            segLengths[i] = d
+            totalLen += d
+        }
+        val animDurationNanos = 380_000_000f
+        var cumulative = 0f
+        for (i in 0 until segments.lastIndex) {
+            val seg = segments[i]
+            cumulative += segLengths[i]
+            val bounceCell = seg.bouncedAtDeflector ?: continue
+            val delayNanos = ((cumulative / totalLen) * animDurationNanos).toLong().coerceAtLeast(0L)
+            outFlashes.add(FlashPulse(cell = bounceCell, color = palette.arrowRight, startNanos = nowNanos, delayNanos = delayNanos, durationNanos = 320_000_000L))
+            outParticles.add(
+                ParticleBurst(
+                    originRow = bounceCell.row.toFloat(),
+                    originCol = bounceCell.col.toFloat(),
+                    color = palette.arrowRight,
+                    startNanos = nowNanos,
+                    seed = burstSeed++,
+                    delayNanos = delayNanos,
+                    durationNanos = 300_000_000L
+                )
+            )
+        }
+    }
+
+    /**
+     * Prunes finished animation lists from state once the longest active effect expires
+     * so SlipPathBoardCanvas stops its withFrameNanos loop and idles at 0 fps.
+     */
+    private fun scheduleAnimCleanup() {
+        animCleanupJob?.cancel()
+        animCleanupJob = viewModelScope.launch {
+            val s = _uiState.value
+            val now = System.nanoTime()
+            var maxEnd = now
+            s.flyingAnims.forEach { end -> maxEnd = maxOf(maxEnd, end.startNanos + end.durationNanos) }
+            s.nudgeAnims.forEach { end -> maxEnd = maxOf(maxEnd, end.startNanos + end.durationNanos) }
+            s.blockedRays.forEach { end -> maxEnd = maxOf(maxEnd, end.startNanos + end.durationNanos) }
+            s.hintRays.forEach { end -> maxEnd = maxOf(maxEnd, end.startNanos + end.durationNanos) }
+            s.particles.forEach { end -> maxEnd = maxOf(maxEnd, end.startNanos + end.delayNanos + end.durationNanos) }
+            s.flashes.forEach { end -> maxEnd = maxOf(maxEnd, end.startNanos + end.delayNanos + end.durationNanos) }
+            s.thawPops.forEach { end -> maxEnd = maxOf(maxEnd, end.startNanos + end.durationNanos) }
+            s.unlockPops.forEach { end -> maxEnd = maxOf(maxEnd, end.startNanos + end.durationNanos) }
+            s.rotatePops.forEach { end -> maxEnd = maxOf(maxEnd, end.startNanos + end.durationNanos) }
+            s.recoilAnim?.let { maxEnd = maxOf(maxEnd, it.startNanos + it.durationNanos) }
+            s.trayRipple?.let { maxEnd = maxOf(maxEnd, it.startNanos + it.durationNanos) }
+            s.popups.forEach { end -> maxEnd = maxOf(maxEnd, end.startNanos + end.durationNanos) }
+
+            val waitMs = ((maxEnd - now) / 1_000_000L).coerceAtLeast(0L) + 40L
+            delay(waitMs)
+            val cutoff = System.nanoTime()
+            _uiState.update { cur ->
+                cur.copy(
+                    flyingAnims = cur.flyingAnims.filter { cutoff - it.startNanos < it.durationNanos },
+                    nudgeAnims = cur.nudgeAnims.filter { cutoff - it.startNanos < it.durationNanos },
+                    blockedRays = cur.blockedRays.filter { cutoff - it.startNanos < it.durationNanos },
+                    hintRays = cur.hintRays.filter { cutoff - it.startNanos < it.durationNanos },
+                    particles = cur.particles.filter { cutoff - it.startNanos < it.delayNanos + it.durationNanos },
+                    flashes = cur.flashes.filter { cutoff - it.startNanos < it.delayNanos + it.durationNanos },
+                    thawPops = cur.thawPops.filter { cutoff - it.startNanos < it.durationNanos },
+                    unlockPops = cur.unlockPops.filter { cutoff - it.startNanos < it.durationNanos },
+                    rotatePops = cur.rotatePops.filter { cutoff - it.startNanos < it.durationNanos },
+                    recoilAnim = cur.recoilAnim?.takeIf { cutoff - it.startNanos < it.durationNanos },
+                    trayRipple = cur.trayRipple?.takeIf { cutoff - it.startNanos < it.durationNanos },
+                    popups = cur.popups.filter { cutoff - it.startNanos < it.durationNanos }
+                )
+            }
         }
     }
 
@@ -673,19 +904,20 @@ class SlipPathViewModel(
         if (active.data.mode == GameMode.ZEN) {
             _uiState.update {
                 it.copy(
-                    activeLevel = active.copy(combo = 0),
+                    activeLevel = active.copy(combo = 0, lastClearTimeMs = 0L),
                     nudgeAnims = it.nudgeAnims.filter { n -> nowNanos - n.startNanos < n.durationNanos } + nudges,
                     blockedRays = it.blockedRays.filter { r -> nowNanos - r.startNanos < r.durationNanos } + rayAnims,
                     flashes = it.flashes.filter { f -> nowNanos - f.startNanos < f.delayNanos + f.durationNanos } + blockerFlashes,
                     recoilAnim = recoil
                 )
             }
+            scheduleAnimCleanup()
             if (hintMsgRes != null) _events.tryEmit(SlipPathEvent.ShowMessage(hintMsgRes))
             return
         }
 
         if (active.shieldsRemaining > 0) {
-            val shielded = active.copy(shieldsRemaining = active.shieldsRemaining - 1, combo = 0)
+            val shielded = active.copy(shieldsRemaining = active.shieldsRemaining - 1, combo = 0, lastClearTimeMs = 0L)
             _uiState.update {
                 it.copy(
                     activeLevel = shielded,
@@ -695,6 +927,7 @@ class SlipPathViewModel(
                     recoilAnim = recoil
                 )
             }
+            scheduleAnimCleanup()
             _events.tryEmit(SlipPathEvent.ShowMessage(R.string.msg_shield_absorbed))
             persistActiveSession()
             return
@@ -705,7 +938,8 @@ class SlipPathViewModel(
         val updated = active.copy(
             heartsRemaining = nextHearts,
             mistakes = nextMistakes,
-            combo = 0
+            combo = 0,
+            lastClearTimeMs = 0L
         )
 
         if (nextHearts == 0) {
@@ -729,6 +963,7 @@ class SlipPathViewModel(
                     recoilAnim = recoil
                 )
             }
+            scheduleAnimCleanup()
             persistActiveSession()
         } else {
             _uiState.update {
@@ -740,6 +975,7 @@ class SlipPathViewModel(
                     recoilAnim = recoil
                 )
             }
+            scheduleAnimCleanup()
             if (hintMsgRes != null) _events.tryEmit(SlipPathEvent.ShowMessage(hintMsgRes))
             persistActiveSession()
         }
@@ -755,12 +991,26 @@ class SlipPathViewModel(
         val prevStars = if (active.data.mode == GameMode.CLASSIC) {
             progSnapshot.levelStars[active.data.levelNumber] ?: 0
         } else 0
-        val coins = if (active.data.mode == GameMode.CLASSIC) {
+        val baseCoins = if (active.data.mode == GameMode.CLASSIC) {
             ScoringEngine.calculateClassicCompletionReward(active.data.size, prevStars, stars)
         } else {
             ScoringEngine.calculateCoinReward(active.data.mode, active.data.size, stars)
         }
-        val failKey = "${active.data.mode}_${active.data.levelNumber}"
+        val beatPar = active.data.parTimeSeconds > 0 && active.elapsedSeconds <= active.data.parTimeSeconds
+        val parBonus = ScoringEngine.calculateParBonusCoins(
+            mode = active.data.mode,
+            elapsedSeconds = active.elapsedSeconds,
+            parTimeSeconds = active.data.parTimeSeconds,
+            isReplay = active.isReplay,
+            previousStars = prevStars
+        )
+        val coins = baseCoins + parBonus
+
+        val scoreKey = "${active.data.mode}_${active.data.levelNumber}"
+        val prevBestScore = progSnapshot.bestScores[scoreKey] ?: 0
+        val isNewBestScore = active.score > prevBestScore && active.score > 0
+        val failKey = scoreKey
+
         val shareCard = if (active.data.mode == GameMode.DAILY) {
             val todayIso = LocalDate.now().toString()
             val yesterdayIso = LocalDate.now().minusDays(1).toString()
@@ -773,7 +1023,9 @@ class SlipPathViewModel(
                 dailyNumber = active.data.displayNumber,
                 mistakes = active.mistakes,
                 elapsedSeconds = active.elapsedSeconds,
-                streak = projectedStreak
+                streak = projectedStreak,
+                score = active.score,
+                beatPar = beatPar
             )
         } else null
 
@@ -793,11 +1045,16 @@ class SlipPathViewModel(
                         val existingStars = p.levelStars[active.data.levelNumber] ?: 0
                         val updatedStars = p.levelStars + (active.data.levelNumber to maxOf(existingStars, stars))
                         val nextLvl = if (active.isReplay) p.currentClassicLevel else active.data.levelNumber + 1
+                        val existingScore = p.bestScores[scoreKey] ?: 0
+                        val updatedScores = if (active.score > existingScore) {
+                            p.bestScores + (scoreKey to active.score)
+                        } else p.bestScores
                         p.copy(
                             coins = p.coins + coins,
                             currentClassicLevel = nextLvl,
                             highestClassicLevel = maxOf(p.highestClassicLevel, active.data.levelNumber + 1),
                             levelStars = updatedStars,
+                            bestScores = updatedScores,
                             consecutiveFailures = p.consecutiveFailures - failKey
                         )
                     }
@@ -809,12 +1066,25 @@ class SlipPathViewModel(
                         shareCard = shareCard.orEmpty(),
                         coinsEarned = coins
                     )
+                    if (isNewBestScore) {
+                        repository.update { p ->
+                            val existingScore = p.bestScores[scoreKey] ?: 0
+                            if (active.score > existingScore) {
+                                p.copy(bestScores = p.bestScores + (scoreKey to active.score))
+                            } else p
+                        }
+                    }
                 }
                 GameMode.ZEN -> {
                     repository.update { p ->
+                        val existingScore = p.bestScores[scoreKey] ?: 0
+                        val updatedScores = if (active.score > existingScore) {
+                            p.bestScores + (scoreKey to active.score)
+                        } else p.bestScores
                         p.copy(
                             coins = p.coins + coins,
-                            zenLevel = p.zenLevel + 1
+                            zenLevel = p.zenLevel + 1,
+                            bestScores = updatedScores
                         )
                     }
                 }
@@ -826,8 +1096,11 @@ class SlipPathViewModel(
                 current.copy(
                     activeLevel = live.copy(
                         lastCoinsEarned = coins,
+                        parBonusCoins = parBonus,
                         lastStarsEarned = stars,
                         isNewDailyBest = isNewDailyBest,
+                        isNewBestScore = isNewBestScore,
+                        beatParTime = beatPar,
                         shareCardText = shareCard
                     ),
                     overlay = GameplayOverlay.LEVEL_COMPLETE
@@ -873,7 +1146,14 @@ class SlipPathViewModel(
             return
         }
 
-        val hintId = RayTracer.findNextHintTileId(active.data.size, active.tiles, active.data.portals)
+        val hintId = RayTracer.findNextHintTileId(
+            size = active.data.size,
+            tiles = active.tiles,
+            portals = active.data.portals,
+            maskCells = active.data.maskSet,
+            wallCells = active.data.wallSet,
+            deflectors = active.data.deflectorMap
+        )
         if (hintId == null) {
             _events.tryEmit(SlipPathEvent.ShowMessage(R.string.msg_try_shuffle))
             return
@@ -887,7 +1167,14 @@ class SlipPathViewModel(
     fun grantHintFromAd() {
         _uiState.update { it.copy(overlay = GameplayOverlay.NONE) }
         val active = _uiState.value.activeLevel ?: return
-        val hintId = RayTracer.findNextHintTileId(active.data.size, active.tiles, active.data.portals)
+        val hintId = RayTracer.findNextHintTileId(
+            size = active.data.size,
+            tiles = active.tiles,
+            portals = active.data.portals,
+            maskCells = active.data.maskSet,
+            wallCells = active.data.wallSet,
+            deflectors = active.data.deflectorMap
+        )
         if (hintId != null) {
             applyHintHighlight(active, hintId)
             _events.tryEmit(SlipPathEvent.ShowMessage(R.string.msg_hint_highlighted))
@@ -899,7 +1186,15 @@ class SlipPathViewModel(
         val group = RayTracer.getTileGroup(tile, active.tiles)
         val groupIds = group.map { it.id }.toSet()
         val portalMap = RayTracer.buildPortalMap(active.data.portals)
-        val eval = RayTracer.evaluateGroup(active.data.size, group, active.tiles, portalMap)
+        val eval = RayTracer.evaluateGroup(
+            size = active.data.size,
+            group = group,
+            allTiles = active.tiles,
+            portalMap = portalMap,
+            maskCells = active.data.maskSet,
+            wallCells = active.data.wallSet,
+            deflectors = active.data.deflectorMap
+        )
         val palette = _uiState.value.activePalette
         val nowNanos = System.nanoTime()
         val rays = group.mapNotNull { t ->
@@ -913,6 +1208,7 @@ class SlipPathViewModel(
                 hintRays = rays
             )
         }
+        scheduleAnimCleanup()
     }
 
     fun useUndo(view: View? = null) {
@@ -929,7 +1225,8 @@ class SlipPathViewModel(
                     undoStack = active.undoStack.dropLast(1),
                     undosLeft = active.undosLeft - 1,
                     hintTileIds = emptySet(),
-                    combo = 0
+                    combo = 0,
+                    lastClearTimeMs = 0L
                 ),
                 hintRays = emptyList()
             )
@@ -952,7 +1249,10 @@ class SlipPathViewModel(
                     size = active.data.size,
                     remainingTiles = active.tiles,
                     portals = active.data.portals,
-                    saltSeed = System.nanoTime()
+                    saltSeed = System.nanoTime(),
+                    maskCells = active.data.maskSet,
+                    wallCells = active.data.wallSet,
+                    deflectors = active.data.deflectorMap
                 )
             }
             if (reshuffled != null) {
@@ -1074,6 +1374,8 @@ class SlipPathViewModel(
         val active = _uiState.value.activeLevel ?: return
         clearFinaleJob?.cancel()
         clearFinaleJob = null
+        animCleanupJob?.cancel()
+        animCleanupJob = null
         _uiState.update {
             it.copy(
                 overlay = GameplayOverlay.NONE,
@@ -1091,6 +1393,8 @@ class SlipPathViewModel(
                 particles = emptyList(),
                 flashes = emptyList(),
                 thawPops = emptyList(),
+                unlockPops = emptyList(),
+                rotatePops = emptyList(),
                 recoilAnim = null,
                 trayRipple = null,
                 popups = emptyList()
@@ -1185,6 +1489,9 @@ class SlipPathViewModel(
     private fun persistActiveSession() {
         val active = _uiState.value.activeLevel ?: return
         if (active.data.mode == GameMode.ZEN || active.isReplay || active.tiles.isEmpty()) return
+        val remainingComboMs = if (active.combo > 0 && active.lastClearTimeMs > 0L) {
+            (ScoringEngine.COMBO_WINDOW_MS - (System.currentTimeMillis() - active.lastClearTimeMs)).coerceAtLeast(0L)
+        } else 0L
         val session = SavedLevelSession(
             mode = active.data.mode,
             levelNumber = active.data.levelNumber,
@@ -1204,8 +1511,13 @@ class SlipPathViewModel(
             revivedThisLevel = active.revivedThisLevel,
             movesTaken = active.movesTaken,
             score = active.score,
-            combo = active.combo,
-            undoStack = active.undoStack
+            combo = if (remainingComboMs > 0L) active.combo else 0,
+            undoStack = active.undoStack,
+            deflectors = active.data.deflectors,
+            wallCells = active.data.wallCells,
+            parTimeSeconds = active.data.parTimeSeconds,
+            complexityRating = active.data.complexityRating,
+            remainingComboMs = remainingComboMs
         )
         viewModelScope.launch {
             repository.saveSession(session)
@@ -1215,6 +1527,7 @@ class SlipPathViewModel(
     override fun onCleared() {
         levelGenJob?.cancel()
         clearFinaleJob?.cancel()
+        animCleanupJob?.cancel()
         persistActiveSession()
         stopTimer()
         super.onCleared()

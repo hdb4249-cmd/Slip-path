@@ -16,6 +16,26 @@ enum class Direction(val dr: Int, val dc: Int) {
         LEFT -> RIGHT
         RIGHT -> LEFT
     }
+
+    fun rotateCW(): Direction = when (this) {
+        UP -> RIGHT
+        RIGHT -> DOWN
+        DOWN -> LEFT
+        LEFT -> UP
+    }
+
+    fun rotateCCW(): Direction = when (this) {
+        UP -> LEFT
+        LEFT -> DOWN
+        DOWN -> RIGHT
+        RIGHT -> UP
+    }
+
+    fun rotateCCW(times: Int): Direction {
+        var d = this
+        repeat(((times % 4) + 4) % 4) { d = d.rotateCCW() }
+        return d
+    }
 }
 
 @Serializable
@@ -35,12 +55,41 @@ enum class BoardMask {
 }
 
 @Serializable
+enum class DeflectorType {
+    /** "/" mirror: UP↔RIGHT, DOWN↔LEFT */
+    SLASH,
+    /** "\" mirror: UP↔LEFT, DOWN↔RIGHT */
+    BACKSLASH;
+
+    fun reflect(dir: Direction): Direction = when (this) {
+        SLASH -> when (dir) {
+            Direction.UP -> Direction.RIGHT
+            Direction.RIGHT -> Direction.UP
+            Direction.DOWN -> Direction.LEFT
+            Direction.LEFT -> Direction.DOWN
+        }
+        BACKSLASH -> when (dir) {
+            Direction.UP -> Direction.LEFT
+            Direction.LEFT -> Direction.UP
+            Direction.DOWN -> Direction.RIGHT
+            Direction.RIGHT -> Direction.DOWN
+        }
+    }
+}
+
+@Serializable
 data class CellPos(val row: Int, val col: Int)
+
+@Serializable
+data class Deflector(
+    val cell: CellPos,
+    val type: DeflectorType
+)
 
 @Serializable
 data class PortalEndpoint(
     val cell: CellPos,
-    val side: Direction // Direction exiting the board into this portal
+    val side: Direction // Direction exiting the cell into this portal
 )
 
 @Serializable
@@ -57,10 +106,15 @@ data class Tile(
     val col: Int,
     val direction: Direction,
     val linkGroupId: Int? = null,
-    val iceLayers: Int = 0
+    val iceLayers: Int = 0,
+    val keyId: Int? = null,
+    val lockId: Int? = null,
+    val rotateOnNeighborClear: Boolean = false
 ) {
     val pos: CellPos get() = CellPos(row, col)
     val isFrozen: Boolean get() = iceLayers > 0
+    val isLocked: Boolean get() = lockId != null
+    val isImmobile: Boolean get() = isFrozen || isLocked
 }
 
 @Serializable
@@ -73,9 +127,15 @@ data class LevelData(
     val portals: List<PortalPair>,
     val initialTiles: List<Tile>,
     @Transient val initialSolutionOrder: List<Int> = emptyList(),
-    val displayNumber: Int = levelNumber // For DAILY: day index since launch epoch
+    val displayNumber: Int = levelNumber, // For DAILY: day index since launch epoch
+    val deflectors: List<Deflector> = emptyList(),
+    val wallCells: List<CellPos> = emptyList(),
+    val parTimeSeconds: Int = 0,
+    val complexityRating: Int = 1 // 1=Easy .. 5=Master
 ) {
     val maskSet: Set<CellPos> get() = activeMaskCells.toHashSet()
+    val wallSet: Set<CellPos> get() = wallCells.toHashSet()
+    val deflectorMap: Map<CellPos, DeflectorType> get() = deflectors.associate { it.cell to it.type }
 }
 
 data class RaySegment(
@@ -83,22 +143,26 @@ data class RaySegment(
     val fromCol: Float,
     val toRow: Float,
     val toCol: Float,
-    val exitsViaPortalId: Int? = null
+    val exitsViaPortalId: Int? = null,
+    val bouncedAtDeflector: CellPos? = null
 )
 
 data class RayTraceResult(
     val isClear: Boolean,
     val blockerPos: CellPos? = null,
     val isCycle: Boolean = false,
+    val hitWall: Boolean = false,
     val segments: List<RaySegment> = emptyList(),
-    val usedPortalIds: List<Int> = emptyList()
+    val usedPortalIds: List<Int> = emptyList(),
+    val bouncedDeflectors: List<CellPos> = emptyList()
 )
 
 @Serializable
 data class SavedMoveSnapshot(
     val tiles: List<Tile>,
     val movesTaken: Int,
-    val score: Int = 0
+    val score: Int = 0,
+    val combo: Int = 0
 )
 
 @Serializable
@@ -122,7 +186,12 @@ data class SavedLevelSession(
     val movesTaken: Int,
     val score: Int = 0,
     val combo: Int = 0,
-    val undoStack: List<SavedMoveSnapshot> = emptyList()
+    val undoStack: List<SavedMoveSnapshot> = emptyList(),
+    val deflectors: List<Deflector> = emptyList(),
+    val wallCells: List<CellPos> = emptyList(),
+    val parTimeSeconds: Int = 0,
+    val complexityRating: Int = 1,
+    val remainingComboMs: Long = 0L
 )
 
 @Serializable
@@ -135,6 +204,7 @@ data class PlayerProgress(
     val highestClassicLevel: Int = 1,
     val zenLevel: Int = 1,
     val levelStars: Map<Int, Int> = emptyMap(),
+    val bestScores: Map<String, Int> = emptyMap(),
     val dailyStreak: Int = 0,
     val lastDailyCompletedIso: String? = null,
     val dailyBestTimeSeconds: Int? = null,
@@ -153,6 +223,6 @@ data class PlayerProgress(
     val totalStars: Int get() = levelStars.values.sum()
 
     companion object {
-        const val CURRENT_SCHEMA_VERSION = 1
+        const val CURRENT_SCHEMA_VERSION = 2
     }
 }
