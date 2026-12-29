@@ -151,6 +151,9 @@ class SlipPathViewModel(
     private var levelGenJob: Job? = null
     private var clearFinaleJob: Job? = null
     private var animCleanupJob: Job? = null
+    private var comboExpiryJob: Job? = null
+    private var persistJob: Job? = null
+    @Volatile private var isAppInForeground: Boolean = true
     private var lastMusicSettings: Triple<String, Boolean, Float>? = null
     private var lastPreviewMusicVolume: Float = 0.45f
     private var burstSeed = 1
@@ -184,8 +187,20 @@ class SlipPathViewModel(
         }
     }
 
+    fun onAppResumed() {
+        isAppInForeground = true
+        refreshToday()
+        val active = _uiState.value.activeLevel
+        if (active != null && active.combo > 0 && active.lastClearTimeMs > 0L && !active.isLevelClearing) {
+            scheduleComboExpiry(active.lastClearTimeMs)
+        }
+    }
+
     fun onAppBackgrounded() {
-        persistActiveSession()
+        isAppInForeground = false
+        comboExpiryJob?.cancel()
+        comboExpiryJob = null
+        persistActiveSession(immediate = true)
     }
 
     fun startClassic(resumeIfAvailable: Boolean = true) {
@@ -237,7 +252,9 @@ class SlipPathViewModel(
         clearFinaleJob = null
         animCleanupJob?.cancel()
         animCleanupJob = null
-        persistActiveSession()
+        comboExpiryJob?.cancel()
+        comboExpiryJob = null
+        persistActiveSession(immediate = true)
         stopTimer()
         _uiState.update {
             it.copy(
@@ -268,6 +285,8 @@ class SlipPathViewModel(
         clearFinaleJob = null
         animCleanupJob?.cancel()
         animCleanupJob = null
+        comboExpiryJob?.cancel()
+        comboExpiryJob = null
         val levelData = LevelData(
             mode = saved.mode,
             levelNumber = saved.levelNumber,
@@ -336,6 +355,7 @@ class SlipPathViewModel(
         }
         if (initialOverlay == GameplayOverlay.NONE) {
             startTimer()
+            if (hasLiveCombo) scheduleComboExpiry(restoredLastClearMs)
         } else {
             stopTimer()
         }
@@ -347,6 +367,10 @@ class SlipPathViewModel(
         clearFinaleJob = null
         animCleanupJob?.cancel()
         animCleanupJob = null
+        comboExpiryJob?.cancel()
+        comboExpiryJob = null
+        persistJob?.cancel()
+        persistJob = null
         stopTimer()
         _uiState.update {
             it.copy(
@@ -395,8 +419,12 @@ class SlipPathViewModel(
                 delay(1_000L)
                 val current = _uiState.value
                 val lvl = current.activeLevel
-                if (current.route == ScreenRoute.GAMEPLAY &&
+                if (isAppInForeground &&
+                    current.route == ScreenRoute.GAMEPLAY &&
                     current.overlay == GameplayOverlay.NONE &&
+                    !current.showSettingsDialog &&
+                    !current.showThemesSheet &&
+                    !current.showLevelSelectSheet &&
                     !current.isLoadingLevel &&
                     lvl != null &&
                     !lvl.isLevelClearing
@@ -414,6 +442,23 @@ class SlipPathViewModel(
     private fun stopTimer() {
         timerJob?.cancel()
         timerJob = null
+    }
+
+    private fun scheduleComboExpiry(clearTimeMs: Long) {
+        comboExpiryJob?.cancel()
+        val elapsed = (System.currentTimeMillis() - clearTimeMs).coerceAtLeast(0L)
+        val remaining = (ScoringEngine.COMBO_WINDOW_MS - elapsed).coerceAtLeast(0L)
+        comboExpiryJob = viewModelScope.launch {
+            delay(remaining + 30L)
+            _uiState.update { state ->
+                val live = state.activeLevel ?: return@update state
+                if (live.lastClearTimeMs == clearTimeMs && !live.isLevelClearing) {
+                    state.copy(activeLevel = live.copy(combo = 0, lastClearTimeMs = 0L))
+                } else {
+                    state
+                }
+            }
+        }
     }
 
     fun playHoldTick(view: View? = null) {
@@ -731,9 +776,12 @@ class SlipPathViewModel(
         scheduleAnimCleanup()
 
         if (isBoardCleared) {
+            comboExpiryJob?.cancel()
+            comboExpiryJob = null
             completeLevel(updatedActive, view)
         } else {
-            persistActiveSession()
+            scheduleComboExpiry(nowMs)
+            persistActiveSession(immediate = false)
         }
     }
 
@@ -893,6 +941,8 @@ class SlipPathViewModel(
         view: View?,
         @StringRes hintMsgRes: Int?
     ) {
+        comboExpiryJob?.cancel()
+        comboExpiryJob = null
         soundEngine.playBlocked(view)
         val nowNanos = System.nanoTime()
         val palette = _uiState.value.activePalette
@@ -984,6 +1034,10 @@ class SlipPathViewModel(
     private fun completeLevel(active: ActiveLevelState, view: View?) {
         stopTimer()
         clearFinaleJob?.cancel()
+        comboExpiryJob?.cancel()
+        comboExpiryJob = null
+        persistJob?.cancel()
+        persistJob = null
         soundEngine.playVictory(view)
 
         val stars = ScoringEngine.calculateStars(active.data.mode, active.mistakes)
@@ -1214,6 +1268,8 @@ class SlipPathViewModel(
     fun useUndo(view: View? = null) {
         val active = _uiState.value.activeLevel ?: return
         if (active.isLevelClearing || active.undosLeft <= 0 || active.undoStack.isEmpty()) return
+        comboExpiryJob?.cancel()
+        comboExpiryJob = null
         soundEngine.playTap(view)
         val snap = active.undoStack.last()
         _uiState.update {
@@ -1376,6 +1432,8 @@ class SlipPathViewModel(
         clearFinaleJob = null
         animCleanupJob?.cancel()
         animCleanupJob = null
+        comboExpiryJob?.cancel()
+        comboExpiryJob = null
         _uiState.update {
             it.copy(
                 overlay = GameplayOverlay.NONE,
@@ -1401,7 +1459,7 @@ class SlipPathViewModel(
             )
         }
         startTimer()
-        persistActiveSession()
+        persistActiveSession(immediate = true)
     }
 
     fun toggleSound() {
@@ -1486,40 +1544,46 @@ class SlipPathViewModel(
         }
     }
 
-    private fun persistActiveSession() {
+    private fun persistActiveSession(immediate: Boolean = true) {
         val active = _uiState.value.activeLevel ?: return
         if (active.data.mode == GameMode.ZEN || active.isReplay || active.tiles.isEmpty()) return
-        val remainingComboMs = if (active.combo > 0 && active.lastClearTimeMs > 0L) {
-            (ScoringEngine.COMBO_WINDOW_MS - (System.currentTimeMillis() - active.lastClearTimeMs)).coerceAtLeast(0L)
-        } else 0L
-        val session = SavedLevelSession(
-            mode = active.data.mode,
-            levelNumber = active.data.levelNumber,
-            displayNumber = active.data.displayNumber,
-            size = active.data.size,
-            mask = active.data.mask,
-            activeMaskCells = active.data.activeMaskCells,
-            portals = active.data.portals,
-            initialTiles = active.data.initialTiles,
-            currentTiles = active.tiles,
-            heartsRemaining = active.heartsRemaining,
-            shieldsRemaining = active.shieldsRemaining,
-            mistakes = active.mistakes,
-            elapsedSeconds = active.elapsedSeconds,
-            undosLeft = active.undosLeft,
-            shufflesLeft = active.shufflesLeft,
-            revivedThisLevel = active.revivedThisLevel,
-            movesTaken = active.movesTaken,
-            score = active.score,
-            combo = if (remainingComboMs > 0L) active.combo else 0,
-            undoStack = active.undoStack,
-            deflectors = active.data.deflectors,
-            wallCells = active.data.wallCells,
-            parTimeSeconds = active.data.parTimeSeconds,
-            complexityRating = active.data.complexityRating,
-            remainingComboMs = remainingComboMs
-        )
-        viewModelScope.launch {
+        persistJob?.cancel()
+        persistJob = viewModelScope.launch {
+            if (!immediate) {
+                delay(250L)
+            }
+            val live = _uiState.value.activeLevel ?: return@launch
+            if (live.data.mode == GameMode.ZEN || live.isReplay || live.tiles.isEmpty()) return@launch
+            val remainingComboMs = if (live.combo > 0 && live.lastClearTimeMs > 0L) {
+                (ScoringEngine.COMBO_WINDOW_MS - (System.currentTimeMillis() - live.lastClearTimeMs)).coerceAtLeast(0L)
+            } else 0L
+            val session = SavedLevelSession(
+                mode = live.data.mode,
+                levelNumber = live.data.levelNumber,
+                displayNumber = live.data.displayNumber,
+                size = live.data.size,
+                mask = live.data.mask,
+                activeMaskCells = live.data.activeMaskCells,
+                portals = live.data.portals,
+                initialTiles = live.data.initialTiles,
+                currentTiles = live.tiles,
+                heartsRemaining = live.heartsRemaining,
+                shieldsRemaining = live.shieldsRemaining,
+                mistakes = live.mistakes,
+                elapsedSeconds = live.elapsedSeconds,
+                undosLeft = live.undosLeft,
+                shufflesLeft = live.shufflesLeft,
+                revivedThisLevel = live.revivedThisLevel,
+                movesTaken = live.movesTaken,
+                score = live.score,
+                combo = if (remainingComboMs > 0L) live.combo else 0,
+                undoStack = live.undoStack,
+                deflectors = live.data.deflectors,
+                wallCells = live.data.wallCells,
+                parTimeSeconds = live.data.parTimeSeconds,
+                complexityRating = live.data.complexityRating,
+                remainingComboMs = remainingComboMs
+            )
             repository.saveSession(session)
         }
     }
@@ -1528,7 +1592,8 @@ class SlipPathViewModel(
         levelGenJob?.cancel()
         clearFinaleJob?.cancel()
         animCleanupJob?.cancel()
-        persistActiveSession()
+        comboExpiryJob?.cancel()
+        persistActiveSession(immediate = true)
         stopTimer()
         super.onCleared()
     }

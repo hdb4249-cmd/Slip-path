@@ -3,9 +3,12 @@ package com.example.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -18,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -30,11 +34,14 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -46,9 +53,11 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.domain.GameMode
 import com.example.domain.LevelGenerator
+import com.example.ui.components.tactilePressScale
 import com.example.ui.theme.LocalSlipPathPalette
+import com.example.ui.theme.TabularNumerals
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun LevelSelectSheet(
     highestClassicLevel: Int,
@@ -62,6 +71,14 @@ fun LevelSelectSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val levels = remember(highestClassicLevel) {
         (1..highestClassicLevel.coerceAtLeast(1)).toList()
+    }
+    val gridState = rememberLazyGridState()
+
+    LaunchedEffect(currentClassicLevel, levels.size) {
+        if (levels.isNotEmpty() && currentClassicLevel > 1) {
+            val targetIdx = (currentClassicLevel - 1).coerceIn(0, levels.lastIndex)
+            gridState.scrollToItem(targetIdx)
+        }
     }
 
     ModalBottomSheet(
@@ -88,9 +105,22 @@ fun LevelSelectSheet(
                 color = palette.onMuted
             )
 
-            Spacer(Modifier.height(4.dp))
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.padding(top = 2.dp)
+            ) {
+                TierLegendDot(stringResource(R.string.difficulty_easy), palette.success)
+                TierLegendDot(stringResource(R.string.difficulty_medium), palette.arrowRight)
+                TierLegendDot(stringResource(R.string.difficulty_hard), palette.warning)
+                TierLegendDot(stringResource(R.string.difficulty_expert), palette.arrowLeft)
+                TierLegendDot(stringResource(R.string.difficulty_master), palette.portalA)
+            }
+
+            Spacer(Modifier.height(2.dp))
 
             LazyVerticalGrid(
+                state = gridState,
                 columns = GridCells.Adaptive(minSize = 72.dp),
                 contentPadding = PaddingValues(vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -114,12 +144,18 @@ fun LevelSelectSheet(
                     }
                     val isCurrent = lvl == currentClassicLevel
                     val cd = stringResource(R.string.level_select_cd, lvl, stars)
+                    val interactionSource = remember { MutableInteractionSource() }
                     Surface(
                         modifier = Modifier
+                            .tactilePressScale(interactionSource = interactionSource, pressedScale = 0.93f)
                             .defaultMinSize(minWidth = 68.dp, minHeight = 76.dp)
                             .clip(RoundedCornerShape(16.dp))
                             .semantics { contentDescription = cd }
-                            .clickable(role = Role.Button) { onSelectLevel(lvl) }
+                            .clickable(
+                                interactionSource = interactionSource,
+                                indication = ripple(bounded = true),
+                                role = Role.Button
+                            ) { onSelectLevel(lvl) }
                             .testTag("level_select_item_$lvl"),
                         color = if (isCurrent) palette.primary.copy(alpha = 0.14f) else palette.card,
                         shape = RoundedCornerShape(16.dp),
@@ -139,7 +175,10 @@ fun LevelSelectSheet(
                             ) {
                                 Text(
                                     text = lvl.toString(),
-                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                    style = MaterialTheme.typography.titleMedium.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        fontFeatureSettings = TabularNumerals
+                                    ),
                                     color = if (isCurrent) palette.primary else palette.onBackground
                                 )
                                 Box(
@@ -161,7 +200,10 @@ fun LevelSelectSheet(
                             if (bestScore > 0) {
                                 Text(
                                     text = "$bestScore",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 10.sp,
+                                        fontFeatureSettings = TabularNumerals
+                                    ),
                                     color = palette.onMuted,
                                     maxLines = 1
                                 )
@@ -171,5 +213,25 @@ fun LevelSelectSheet(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun TierLegendDot(label: String, color: Color) {
+    val palette = LocalSlipPathPalette.current
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(6.dp)
+                .background(color, CircleShape)
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = palette.onMuted
+        )
     }
 }

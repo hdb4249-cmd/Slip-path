@@ -1,8 +1,12 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,23 +27,30 @@ import androidx.compose.material.icons.rounded.MonetizationOn
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.audio.ThemeMusicSynth
+import com.example.ui.components.tactilePressScale
 import com.example.ui.theme.LocalSlipPathPalette
 import com.example.ui.theme.SlipPathPalette
 import com.example.ui.theme.SlipPathPalettes
+import com.example.ui.theme.TabularNumerals
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -79,7 +90,9 @@ fun ThemesSheet(
                 )
                 Text(
                     text = stringResource(R.string.coins_amount, coins),
-                    style = MaterialTheme.typography.titleMedium,
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontFeatureSettings = TabularNumerals
+                    ),
                     color = palette.warningText
                 )
             }
@@ -87,22 +100,38 @@ fun ThemesSheet(
             SlipPathPalettes.all.forEach { item ->
                 val isUnlocked = item.id in unlockedThemeIds
                 val isSelected = item.id == selectedThemeId
+                val canAfford = !isUnlocked && coins >= item.cost
+                val interactionSource = remember { MutableInteractionSource() }
+                val borderColor by animateColorAsState(
+                    targetValue = when {
+                        isSelected -> palette.primary
+                        canAfford -> palette.success.copy(alpha = 0.8f)
+                        else -> palette.outline
+                    },
+                    animationSpec = tween(durationMillis = 200),
+                    label = "theme_card_border"
+                )
                 Surface(
                     modifier = Modifier
+                        .tactilePressScale(interactionSource = interactionSource, pressedScale = 0.97f)
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(18.dp))
-                        .clickable { onSelectOrUnlock(item) }
+                        .clickable(
+                            interactionSource = interactionSource,
+                            indication = ripple(bounded = true),
+                            onClick = { onSelectOrUnlock(item) }
+                        )
                         .testTag("theme_item_${item.id}"),
                     color = palette.card,
                     shape = RoundedCornerShape(18.dp),
                     border = BorderStroke(
-                        width = if (isSelected) 2.dp else 1.dp,
-                        color = if (isSelected) palette.primary else palette.outline
+                        width = if (isSelected || canAfford) 1.75.dp else 1.dp,
+                        color = borderColor
                     )
                 ) {
                     Row(
                         modifier = Modifier.padding(16.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
@@ -140,6 +169,34 @@ fun ThemesSheet(
                                         modifier = Modifier
                                             .size(20.dp)
                                             .background(swatch, CircleShape)
+                                            .border(1.dp, palette.outline.copy(alpha = 0.85f), CircleShape)
+                                    )
+                                }
+                            }
+                            if (!isUnlocked && !canAfford && item.cost > 0) {
+                                val progress = (coins.toFloat() / item.cost.toFloat()).coerceIn(0f, 1f)
+                                val remaining = (item.cost - coins).coerceAtLeast(1)
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 2.dp),
+                                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    LinearProgressIndicator(
+                                        progress = { progress },
+                                        color = palette.primary.copy(alpha = 0.85f),
+                                        trackColor = palette.outline.copy(alpha = 0.45f),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(4.dp)
+                                            .clip(RoundedCornerShape(50))
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.theme_remaining_coins, remaining),
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontFeatureSettings = TabularNumerals
+                                        ),
+                                        color = palette.onMuted
                                     )
                                 }
                             }
@@ -158,6 +215,42 @@ fun ThemesSheet(
                                 style = MaterialTheme.typography.labelLarge,
                                 color = palette.primary
                             )
+                        } else if (canAfford) {
+                            Column(
+                                horizontalAlignment = Alignment.End,
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Surface(
+                                    color = palette.success.copy(alpha = 0.16f),
+                                    shape = RoundedCornerShape(50),
+                                    border = BorderStroke(1.dp, palette.success.copy(alpha = 0.65f))
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.theme_unlock_action),
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = palette.success,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                                    )
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.MonetizationOn,
+                                        contentDescription = null,
+                                        tint = palette.warning,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = "${item.cost}",
+                                        style = MaterialTheme.typography.labelLarge.copy(
+                                            fontFeatureSettings = TabularNumerals
+                                        ),
+                                        color = palette.onBackground
+                                    )
+                                }
+                            }
                         } else {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -177,7 +270,9 @@ fun ThemesSheet(
                                 )
                                 Text(
                                     text = "${item.cost}",
-                                    style = MaterialTheme.typography.labelLarge,
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontFeatureSettings = TabularNumerals
+                                    ),
                                     color = palette.onBackground
                                 )
                             }

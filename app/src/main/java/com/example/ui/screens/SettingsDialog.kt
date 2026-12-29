@@ -1,7 +1,15 @@
 package com.example.ui.screens
 
 import android.content.Intent
-import androidx.core.net.toUri
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -28,18 +36,26 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.core.net.toUri
 import com.example.BuildConfig
 import com.example.R
+import com.example.ui.components.rememberAnimationsEnabled
 import com.example.ui.theme.LocalSlipPathPalette
+import com.example.ui.theme.TabularNumerals
 
 @Composable
 fun SettingsDialog(
@@ -61,6 +77,22 @@ fun SettingsDialog(
     val palette = LocalSlipPathPalette.current
     val context = LocalContext.current
     val privacyPolicyUrl = stringResource(R.string.privacy_policy_url)
+    val animationsEnabled = rememberAnimationsEnabled()
+    val enterProgress = remember { Animatable(if (animationsEnabled) 0f else 1f) }
+
+    LaunchedEffect(Unit) {
+        if (animationsEnabled) {
+            enterProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioLowBouncy,
+                    stiffness = Spring.StiffnessMediumLow
+                )
+            )
+        } else {
+            enterProgress.snapTo(1f)
+        }
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -71,6 +103,12 @@ fun SettingsDialog(
             shape = RoundedCornerShape(26.dp),
             border = BorderStroke(1.dp, palette.outline),
             modifier = Modifier
+                .graphicsLayer {
+                    val p = enterProgress.value
+                    scaleX = 0.93f + 0.07f * p
+                    scaleY = 0.93f + 0.07f * p
+                    alpha = p.coerceIn(0f, 1f)
+                }
                 .padding(20.dp)
                 .widthIn(max = 420.dp)
                 .fillMaxWidth()
@@ -78,14 +116,18 @@ fun SettingsDialog(
             Column(
                 modifier = Modifier
                     .verticalScroll(rememberScrollState())
+                    .animateContentSize()
                     .padding(22.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
                     text = stringResource(R.string.settings_title),
                     style = MaterialTheme.typography.headlineSmall,
-                    color = palette.onBackground
+                    color = palette.onBackground,
+                    modifier = Modifier.padding(bottom = 2.dp)
                 )
+
+                SectionHeader(title = stringResource(R.string.settings_section_audio))
 
                 ToggleRow(
                     label = stringResource(R.string.settings_sound),
@@ -99,7 +141,11 @@ fun SettingsDialog(
                     onToggle = onToggleMusic,
                     modifier = Modifier.testTag("toggle_music")
                 )
-                if (musicEnabled) {
+                AnimatedVisibility(
+                    visible = musicEnabled,
+                    enter = expandVertically() + fadeIn(),
+                    exit = shrinkVertically() + fadeOut()
+                ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -116,7 +162,9 @@ fun SettingsDialog(
                             )
                             Text(
                                 text = "${(musicVolume * 100).toInt()}%",
-                                style = MaterialTheme.typography.labelSmall,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFeatureSettings = TabularNumerals
+                                ),
                                 color = palette.primary
                             )
                         }
@@ -129,20 +177,27 @@ fun SettingsDialog(
                         )
                     }
                 }
+
+                HorizontalDivider(color = palette.outline, modifier = Modifier.padding(vertical = 4.dp))
+                SectionHeader(title = stringResource(R.string.settings_section_gameplay))
+
                 ToggleRow(
                     label = stringResource(R.string.settings_haptics),
+                    subtitle = stringResource(R.string.settings_haptics_sub),
                     checked = hapticsEnabled,
                     onToggle = onToggleHaptics,
                     modifier = Modifier.testTag("toggle_haptics")
                 )
                 ToggleRow(
                     label = stringResource(R.string.settings_color_blind),
+                    subtitle = stringResource(R.string.settings_color_blind_sub),
                     checked = colorBlindCuesEnabled,
                     onToggle = onToggleColorBlindCues,
                     modifier = Modifier.testTag("toggle_color_blind")
                 )
 
                 HorizontalDivider(color = palette.outline, modifier = Modifier.padding(vertical = 4.dp))
+                SectionHeader(title = stringResource(R.string.settings_section_about))
 
                 if (showPrivacyOptionsButton) {
                     ActionRow(
@@ -207,13 +262,17 @@ fun SettingsDialog(
                 )
 
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 4.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
                         text = "v${BuildConfig.VERSION_NAME} • BRGV Labs",
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFeatureSettings = TabularNumerals
+                        ),
                         color = palette.onMuted
                     )
                     TextButton(
@@ -229,11 +288,26 @@ fun SettingsDialog(
 }
 
 @Composable
+private fun SectionHeader(title: String) {
+    val palette = LocalSlipPathPalette.current
+    Text(
+        text = title.uppercase(),
+        style = MaterialTheme.typography.labelSmall.copy(
+            fontWeight = FontWeight.Bold,
+            letterSpacing = 1.0.sp
+        ),
+        color = palette.primary,
+        modifier = Modifier.padding(top = 2.dp)
+    )
+}
+
+@Composable
 private fun ToggleRow(
     label: String,
     checked: Boolean,
     onToggle: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    subtitle: String? = null
 ) {
     val palette = LocalSlipPathPalette.current
     Row(
@@ -241,11 +315,21 @@ private fun ToggleRow(
             .fillMaxWidth()
             .defaultMinSize(minHeight = 48.dp)
             .clickable(onClick = onToggle)
-            .padding(vertical = 2.dp),
+            .padding(vertical = 3.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(label, style = MaterialTheme.typography.titleMedium, color = palette.onBackground)
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(1.dp)
+        ) {
+            Text(label, style = MaterialTheme.typography.titleMedium, color = palette.onBackground)
+            if (!subtitle.isNullOrBlank()) {
+                Text(subtitle, style = MaterialTheme.typography.labelSmall, color = palette.onMuted)
+            }
+        }
         Switch(checked = checked, onCheckedChange = { onToggle() })
     }
 }

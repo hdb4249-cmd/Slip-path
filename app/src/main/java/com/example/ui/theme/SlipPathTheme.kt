@@ -230,6 +230,8 @@ private val SlipPathTypography = Typography(
     )
 )
 
+const val TabularNumerals = "tnum"
+
 @Composable
 fun SlipPathTheme(
     palette: SlipPathPalette,

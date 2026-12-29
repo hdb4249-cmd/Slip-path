@@ -61,6 +61,7 @@ import com.example.ui.theme.SlipPathPalette
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.sin
 
@@ -190,16 +191,27 @@ fun SlipPathBoardCanvas(
         }
     }
 
-    val pulseTransition = rememberInfiniteTransition(label = "ring_pulse")
-    val pulse by pulseTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1150, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "pulse_t"
-    )
+    val needsAmbientPulse = portals.isNotEmpty() ||
+        deflectors.isNotEmpty() ||
+        hintTileIds.isNotEmpty() ||
+        onboardingTileId != null ||
+        hintRays.isNotEmpty() ||
+        holdPreview != null
+    val pulse: Float = if (animationsEnabled && needsAmbientPulse) {
+        val pulseTransition = rememberInfiniteTransition(label = "ring_pulse")
+        val animatedPulse by pulseTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(1150, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "pulse_t"
+        )
+        animatedPulse
+    } else {
+        0.5f
+    }
 
     // Pre-allocated Paths & PathEffects outside draw loop for smooth 120 fps rendering
     val arrowPath = remember { Path() }
@@ -273,8 +285,8 @@ fun SlipPathBoardCanvas(
                     val originX = (this.size.width - minSide) / 2f + outerPad
                     val originY = (this.size.height - minSide) / 2f + outerPad
 
-                    val col = ((down.position.x - originX) / cellPx).toInt()
-                    val row = ((down.position.y - originY) / cellPx).toInt()
+                    val col = floor((down.position.x - originX) / cellPx).toInt()
+                    val row = floor((down.position.y - originY) / cellPx).toInt()
                     val tapped = if (row in 0 until size && col in 0 until size) {
                         tilesSnapshot.firstOrNull { it.row == row && it.col == col }
                     } else null
@@ -297,7 +309,7 @@ fun SlipPathBoardCanvas(
                     }
                     val tileCenterX = originX + (tapped.col + 0.5f) * cellPx
                     val tileCenterY = originY + (tapped.row + 0.5f) * cellPx
-                    val cancelRadius = cellPx * 0.72f
+                    val cancelRadius = maxOf(cellPx * 0.78f, 36.dp.toPx())
 
                     currentOnHoldPreviewStart()
 

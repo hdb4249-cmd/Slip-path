@@ -110,4 +110,13 @@
     <string name="msg_shield_granted">+1 Shield equipped!</string>
     <string name="msg_theme_equipped">%1$s equipped</string>
     <string name="msg_theme_need_coins">Need %1$d coins to unlock %2$s</string>
+    <string name="home_daily_resume">Resume in progress</string>
+    <string name="settings_section_audio">Audio</string>
+    <string name="settings_section_gameplay">Gameplay &amp; Accessibility</string>
+    <string name="settings_section_about">Privacy &amp; About</string>
+    <string name="settings_haptics_sub">Tactile feedback on taps, warps, and bounces</string>
+    <string name="settings_color_blind_sub">Adds directional dot cues on arrow tiles</string>
+    <string name="theme_unlock_action">Unlock</string>
+    <string name="theme_remaining_coins">%1$d more to unlock</string>
+    <string name="tiles_remaining_label">%1$d left</string>
 </resources>

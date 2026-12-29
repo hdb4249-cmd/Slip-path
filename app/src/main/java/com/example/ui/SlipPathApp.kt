@@ -8,6 +8,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
@@ -41,6 +43,7 @@ import com.example.ui.screens.LevelSelectSheet
 import com.example.ui.screens.SettingsDialog
 import com.example.ui.screens.ThemesSheet
 import com.example.ui.theme.SlipPathTheme
+import com.example.ui.viewmodel.GameplayOverlay
 import com.example.ui.viewmodel.ScreenRoute
 import com.example.ui.viewmodel.SlipPathEvent
 import com.example.ui.viewmodel.SlipPathViewModel
@@ -64,8 +67,18 @@ fun SlipPathApp(
 
     var isTransitioningNext by remember { mutableStateOf(false) }
 
+    val showShortSnackbar: (String) -> Unit = { message ->
+        scope.launch {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            snackbarHostState.showSnackbar(
+                message = message,
+                duration = SnackbarDuration.Short
+            )
+        }
+    }
+
     LaunchedEffect(state.route, state.isLoadingLevel, state.overlay) {
-        if (!state.isLoadingLevel && (state.route == ScreenRoute.HOME || state.overlay != com.example.ui.viewmodel.GameplayOverlay.LEVEL_COMPLETE)) {
+        if (!state.isLoadingLevel && (state.route == ScreenRoute.HOME || state.overlay != GameplayOverlay.LEVEL_COMPLETE)) {
             isTransitioningNext = false
         }
     }
@@ -73,7 +86,7 @@ fun SlipPathApp(
     DisposableEffect(lifecycleOwner, viewModel) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_RESUME -> viewModel.refreshToday()
+                Lifecycle.Event.ON_RESUME -> viewModel.onAppResumed()
                 Lifecycle.Event.ON_STOP -> viewModel.onAppBackgrounded()
                 else -> Unit
             }
@@ -91,7 +104,11 @@ fun SlipPathApp(
                     } else {
                         context.getString(event.resId, *event.args.toTypedArray())
                     }
-                    snackbarHostState.showSnackbar(formatted)
+                    snackbarHostState.currentSnackbarData?.dismiss()
+                    snackbarHostState.showSnackbar(
+                        message = formatted,
+                        duration = SnackbarDuration.Short
+                    )
                 }
                 is SlipPathEvent.LevelFinishedForAds -> {
                     if (event.mode == GameMode.CLASSIC || event.mode == GameMode.ZEN) {
@@ -102,7 +119,13 @@ fun SlipPathApp(
         }
     }
 
-    BackHandler(enabled = state.route == ScreenRoute.GAMEPLAY) {
+    BackHandler(
+        enabled = state.route == ScreenRoute.GAMEPLAY &&
+            state.overlay == GameplayOverlay.NONE &&
+            !state.showSettingsDialog &&
+            !state.showThemesSheet &&
+            !state.showLevelSelectSheet
+    ) {
         viewModel.goHome()
     }
 
@@ -126,7 +149,7 @@ fun SlipPathApp(
                     targetState = state.route,
                     transitionSpec = {
                         (fadeIn(tween(240)) + scaleIn(initialScale = 0.97f, animationSpec = tween(240))) togetherWith
-                            fadeOut(tween(180))
+                            (fadeOut(tween(180)) + scaleOut(targetScale = 0.98f, animationSpec = tween(180)))
                     },
                     label = "route_transition"
                 ) { route ->
@@ -181,7 +204,7 @@ fun SlipPathApp(
                                     onRewardEarned = { viewModel.grantHintFromAd() },
                                     onUnavailable = {
                                         viewModel.dismissOverlay()
-                                        scope.launch { snackbarHostState.showSnackbar(adUnavailableMsg) }
+                                        showShortSnackbar(adUnavailableMsg)
                                     }
                                 )
                             },
@@ -191,7 +214,7 @@ fun SlipPathApp(
                                     onRewardEarned = { viewModel.grantShieldOrHeartFromAd() },
                                     onUnavailable = {
                                         viewModel.dismissOverlay()
-                                        scope.launch { snackbarHostState.showSnackbar(adUnavailableMsg) }
+                                        showShortSnackbar(adUnavailableMsg)
                                     }
                                 )
                             },
@@ -199,32 +222,26 @@ fun SlipPathApp(
                                 adManager.showRewarded(
                                     activity = activity,
                                     onRewardEarned = { viewModel.reviveWithAd() },
-                                    onUnavailable = {
-                                        scope.launch { snackbarHostState.showSnackbar(adUnavailableMsg) }
-                                    }
+                                    onUnavailable = { showShortSnackbar(adUnavailableMsg) }
                                 )
                             },
                             onWatchAdSkip = {
                                 adManager.showRewarded(
                                     activity = activity,
                                     onRewardEarned = { viewModel.skipLevelWithAd() },
-                                    onUnavailable = {
-                                        scope.launch { snackbarHostState.showSnackbar(adUnavailableMsg) }
-                                    }
+                                    onUnavailable = { showShortSnackbar(adUnavailableMsg) }
                                 )
                             },
                             onWatchAdDoubleCoins = {
                                 adManager.showRewarded(
                                     activity = activity,
                                     onRewardEarned = { viewModel.claimDoubleCoinsBonus() },
-                                    onUnavailable = {
-                                        scope.launch { snackbarHostState.showSnackbar(adUnavailableMsg) }
-                                    }
+                                    onUnavailable = { showShortSnackbar(adUnavailableMsg) }
                                 )
                             },
                             onShareCopied = {
                                 if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.S_V2) {
-                                    scope.launch { snackbarHostState.showSnackbar(dailyCopiedMsg) }
+                                    showShortSnackbar(dailyCopiedMsg)
                                 }
                             }
                         )

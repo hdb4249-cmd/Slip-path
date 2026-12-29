@@ -5,6 +5,9 @@ import android.content.ClipboardManager
 import android.content.Intent
 import android.view.View
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateIntAsState
@@ -12,6 +15,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -68,6 +72,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -79,6 +84,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
@@ -99,8 +106,11 @@ import com.example.ui.components.AmbientBackdrop
 import com.example.ui.components.DockActionButton
 import com.example.ui.components.HudIconBadgeButton
 import com.example.ui.components.SlipPathBoardCanvas
+import com.example.ui.components.rememberAnimationsEnabled
+import com.example.ui.components.tactilePressScale
 import com.example.ui.theme.LocalSlipPathPalette
 import com.example.ui.theme.SlipPathPalettes
+import com.example.ui.theme.TabularNumerals
 import com.example.ui.viewmodel.ActiveLevelState
 import com.example.ui.viewmodel.GameplayOverlay
 import com.example.ui.viewmodel.SlipPathUiState
@@ -315,14 +325,9 @@ fun GameplayScreen(
             onDismissRequest = onDismissOverlay,
             properties = DialogProperties(usePlatformDefaultWidth = false)
         ) {
-            Surface(
-                color = palette.surface,
-                shape = RoundedCornerShape(24.dp),
-                border = BorderStroke(1.dp, palette.outline),
-                modifier = Modifier
-                    .padding(20.dp)
-                    .widthIn(max = 420.dp)
-                    .fillMaxWidth()
+            DialogPopSurface(
+                palette = palette,
+                shape = RoundedCornerShape(24.dp)
             ) {
                 Column(
                     modifier = Modifier
@@ -351,13 +356,16 @@ fun GameplayScreen(
                         ) {
                             Text(stringResource(R.string.action_cancel))
                         }
+                        val confirmInteraction = remember { MutableInteractionSource() }
                         Button(
                             onClick = onConfirmReset,
+                            interactionSource = confirmInteraction,
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = palette.primary,
                                 contentColor = palette.onPrimary
                             ),
                             modifier = Modifier
+                                .tactilePressScale(interactionSource = confirmInteraction, pressedScale = 0.95f)
                                 .weight(1f)
                                 .testTag("confirm_reset_button")
                         ) {
@@ -477,7 +485,10 @@ private fun GameplayTopHud(
                     ) {
                         Text(
                             text = ScoringEngine.formatDuration(active.elapsedSeconds),
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                fontFeatureSettings = TabularNumerals
+                            ),
                             color = if (active.data.parTimeSeconds > 0 && active.elapsedSeconds > active.data.parTimeSeconds) {
                                 palette.warningText
                             } else palette.onBackground
@@ -485,26 +496,36 @@ private fun GameplayTopHud(
                         if (active.data.parTimeSeconds > 0) {
                             Text(
                                 text = stringResource(R.string.par_time_label, ScoringEngine.formatDuration(active.data.parTimeSeconds)),
-                                style = MaterialTheme.typography.labelSmall,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFeatureSettings = TabularNumerals
+                                ),
                                 color = palette.onMuted
                             )
                         }
                         Text(
                             text = "${active.score} pts",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontFeatureSettings = TabularNumerals
+                            ),
                             color = palette.primary
                         )
                         if (bestScore > 0) {
                             Text(
                                 text = stringResource(R.string.best_score_label, bestScore),
-                                style = MaterialTheme.typography.labelSmall,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFeatureSettings = TabularNumerals
+                                ),
                                 color = palette.onMuted
                             )
                         }
                         if (active.combo >= 2) {
                             Text(
                                 text = "${active.combo}x COMBO",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontFeatureSettings = TabularNumerals
+                                ),
                                 color = palette.warningText
                             )
                         }
@@ -519,6 +540,7 @@ private fun GameplayTopHud(
         }
 
         if (active != null) {
+            val animationsEnabled = rememberAnimationsEnabled()
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -536,15 +558,42 @@ private fun GameplayTopHud(
                         )
                     } else {
                         for (i in 0 until 3) {
+                            val filled = i < active.heartsRemaining
+                            val heartScale = remember { Animatable(1f) }
+                            var prevFilled by remember { mutableStateOf(filled) }
+                            LaunchedEffect(filled) {
+                                if (filled != prevFilled && animationsEnabled) {
+                                    heartScale.snapTo(if (filled) 0.65f else 1.28f)
+                                    heartScale.animateTo(
+                                        targetValue = 1f,
+                                        animationSpec = spring(
+                                            dampingRatio = Spring.DampingRatioMediumBouncy,
+                                            stiffness = Spring.StiffnessMedium
+                                        )
+                                    )
+                                }
+                                prevFilled = filled
+                            }
+                            val heartTint by animateColorAsState(
+                                targetValue = if (filled) palette.danger else palette.outline,
+                                animationSpec = tween(durationMillis = 200),
+                                label = "heart_tint_$i"
+                            )
                             Icon(
-                                imageVector = if (i < active.heartsRemaining) {
+                                imageVector = if (filled) {
                                     Icons.Rounded.Favorite
                                 } else {
                                     Icons.Rounded.FavoriteBorder
                                 },
-                                contentDescription = if (i < active.heartsRemaining) "Heart remaining" else "Heart lost",
-                                tint = if (i < active.heartsRemaining) palette.danger else palette.outline,
-                                modifier = Modifier.size(22.dp)
+                                contentDescription = if (filled) "Heart remaining" else "Heart lost",
+                                tint = heartTint,
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .graphicsLayer {
+                                        val s = heartScale.value
+                                        scaleX = s
+                                        scaleY = s
+                                    }
                             )
                         }
                         if (active.shieldsRemaining > 0) {
@@ -557,7 +606,9 @@ private fun GameplayTopHud(
                             )
                             Text(
                                 text = "${active.shieldsRemaining}",
-                                style = MaterialTheme.typography.labelLarge,
+                                style = MaterialTheme.typography.labelLarge.copy(
+                                    fontFeatureSettings = TabularNumerals
+                                ),
                                 color = palette.arrowRight
                             )
                         }
@@ -583,6 +634,51 @@ private fun GameplayTopHud(
                     )
                 }
             }
+
+            // Sleek GPU-scaled cleared-tiles progress bar with tabular remaining count
+            val totalTiles = active.data.initialTiles.size.coerceAtLeast(1)
+            val remainingTiles = active.tiles.size.coerceIn(0, totalTiles)
+            val targetProgress = ((totalTiles - remainingTiles).toFloat() / totalTiles.toFloat()).coerceIn(0f, 1f)
+            val animatedProgress by animateFloatAsState(
+                targetValue = targetProgress,
+                animationSpec = if (animationsEnabled) {
+                    spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow)
+                } else {
+                    tween(durationMillis = 0)
+                },
+                label = "tiles_progress"
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(palette.outline.copy(alpha = 0.42f))
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                scaleX = animatedProgress
+                                transformOrigin = TransformOrigin(0f, 0.5f)
+                            }
+                            .background(palette.primary, RoundedCornerShape(50))
+                    )
+                }
+                Text(
+                    text = stringResource(R.string.tiles_remaining_label, remainingTiles),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontFeatureSettings = TabularNumerals
+                    ),
+                    color = palette.onMuted,
+                    maxLines = 1
+                )
+            }
         }
     }
 }
@@ -594,43 +690,55 @@ private fun ComboRhythmMeter(
     isClearing: Boolean
 ) {
     val palette = LocalSlipPathPalette.current
-    var remainingFrac by remember(combo, lastClearTimeMs) {
+    val remainingFrac = remember(combo, lastClearTimeMs) {
         mutableFloatStateOf(if (combo >= 1 && lastClearTimeMs > 0L && !isClearing) 1f else 0f)
     }
 
     LaunchedEffect(combo, lastClearTimeMs, isClearing) {
         if (combo < 1 || lastClearTimeMs <= 0L || isClearing) {
-            remainingFrac = 0f
+            remainingFrac.floatValue = 0f
             return@LaunchedEffect
         }
         while (true) {
             val elapsed = System.currentTimeMillis() - lastClearTimeMs
             val frac = (1f - elapsed.toFloat() / ScoringEngine.COMBO_WINDOW_MS.toFloat()).coerceIn(0f, 1f)
-            remainingFrac = frac
+            remainingFrac.floatValue = frac
             if (frac <= 0f) break
             withFrameMillis { }
         }
     }
 
-    if (remainingFrac > 0.01f) {
-        val barColor = if (remainingFrac < 0.25f) palette.warning else palette.primary
+    val isUrgent by remember(combo, lastClearTimeMs) {
+        derivedStateOf { remainingFrac.floatValue < 0.25f }
+    }
+    val barColor by animateColorAsState(
+        targetValue = if (isUrgent) palette.warning else palette.primary,
+        animationSpec = tween(durationMillis = 160),
+        label = "combo_meter_color"
+    )
+
+    // Always reserve slot height and scale/fade strictly on GPU to avoid per-frame relayout/jitter
+    Box(
+        modifier = Modifier
+            .padding(top = 3.dp)
+            .width(96.dp)
+            .height(3.dp)
+            .graphicsLayer {
+                val f = remainingFrac.floatValue
+                alpha = if (f > 0.01f) (f * 4f).coerceIn(0f, 1f) else 0f
+            }
+            .clip(RoundedCornerShape(50))
+            .background(palette.outline.copy(alpha = 0.45f))
+    ) {
         Box(
             modifier = Modifier
-                .padding(top = 3.dp)
-                .width(96.dp)
-                .height(3.dp)
-                .clip(RoundedCornerShape(50))
-                .background(palette.outline.copy(alpha = 0.45f))
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth(remainingFrac)
-                    .fillMaxHeight()
-                    .background(barColor, RoundedCornerShape(50))
-            )
-        }
-    } else {
-        Spacer(Modifier.height(6.dp))
+                .fillMaxSize()
+                .graphicsLayer {
+                    scaleX = remainingFrac.floatValue
+                    transformOrigin = TransformOrigin(0f, 0.5f)
+                }
+                .background(barColor, RoundedCornerShape(50))
+        )
     }
 }
 
@@ -643,6 +751,7 @@ private fun BoardArea(
     onTileTap: (Tile) -> Unit
 ) {
     val palette = LocalSlipPathPalette.current
+    val animationsEnabled = rememberAnimationsEnabled()
     val maskSet = remember(active.data) { active.data.maskSet }
     val wallSet = remember(active.data) { active.data.wallSet }
     val deflectorMap = remember(active.data) { active.data.deflectorMap }
@@ -657,6 +766,18 @@ private fun BoardArea(
                 deflectors = deflectorMap
             )
         } else null
+    }
+    val boardEnter = remember(active.levelSpawnNanos) { Animatable(if (animationsEnabled) 0f else 1f) }
+    LaunchedEffect(active.levelSpawnNanos) {
+        if (animationsEnabled) {
+            boardEnter.snapTo(0f)
+            boardEnter.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing)
+            )
+        } else {
+            boardEnter.snapTo(1f)
+        }
     }
 
     Column(
@@ -779,6 +900,14 @@ private fun BoardArea(
             onTileTapped = onTileTap,
             modifier = Modifier
                 .fillMaxWidth()
+                .graphicsLayer {
+                    val p = boardEnter.value
+                    alpha = p
+                    val s = 0.96f + 0.04f * p
+                    scaleX = s
+                    scaleY = s
+                    translationY = (1f - p) * 14f
+                }
                 .testTag("puzzle_board_canvas")
         )
     }
@@ -893,14 +1022,9 @@ private fun LevelCompleteDialog(
         onDismissRequest = {},
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        Surface(
-            color = palette.surface,
-            shape = RoundedCornerShape(26.dp),
-            border = BorderStroke(1.dp, palette.outline),
-            modifier = Modifier
-                .padding(20.dp)
-                .widthIn(max = 420.dp)
-                .fillMaxWidth()
+        DialogPopSurface(
+            palette = palette,
+            shape = RoundedCornerShape(26.dp)
         ) {
             Column(
                 modifier = Modifier
@@ -961,7 +1085,10 @@ private fun LevelCompleteDialog(
                             ) {
                                 Text(
                                     text = stringResource(R.string.par_bonus_badge, active.parBonusCoins),
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontFeatureSettings = TabularNumerals
+                                    ),
                                     color = palette.success,
                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
                                 )
@@ -996,7 +1123,9 @@ private fun LevelCompleteDialog(
 
                 Text(
                     text = "${stringResource(R.string.score_label)}: ${active.score}",
-                    style = MaterialTheme.typography.headlineSmall,
+                    style = MaterialTheme.typography.headlineSmall.copy(
+                        fontFeatureSettings = TabularNumerals
+                    ),
                     color = palette.onBackground
                 )
 
@@ -1013,7 +1142,9 @@ private fun LevelCompleteDialog(
                 }
                 Text(
                     text = rewardText,
-                    style = MaterialTheme.typography.titleMedium,
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontFeatureSettings = TabularNumerals
+                    ),
                     color = palette.primary,
                     textAlign = TextAlign.Center
                 )
@@ -1038,7 +1169,9 @@ private fun LevelCompleteDialog(
                                     nextLockedTheme.cost
                                 )
                             },
-                            style = MaterialTheme.typography.labelSmall,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFeatureSettings = TabularNumerals
+                            ),
                             color = if (totalCoins >= nextLockedTheme.cost) palette.success else palette.onMuted
                         )
                         LinearProgressIndicator(
@@ -1114,9 +1247,12 @@ private fun LevelCompleteDialog(
                     }
                 }
 
+                val nextInteraction = remember { MutableInteractionSource() }
                 Button(
                     onClick = onNext,
+                    interactionSource = nextInteraction,
                     modifier = Modifier
+                        .tactilePressScale(interactionSource = nextInteraction, pressedScale = 0.96f)
                         .fillMaxWidth()
                         .height(52.dp)
                         .testTag("next_level_button"),
@@ -1155,14 +1291,9 @@ private fun OutOfHeartsDialog(
         onDismissRequest = {},
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        Surface(
-            color = palette.surface,
-            shape = RoundedCornerShape(26.dp),
-            border = BorderStroke(1.dp, palette.outline),
-            modifier = Modifier
-                .padding(20.dp)
-                .widthIn(max = 420.dp)
-                .fillMaxWidth()
+        DialogPopSurface(
+            palette = palette,
+            shape = RoundedCornerShape(26.dp)
         ) {
             Column(
                 modifier = Modifier
@@ -1194,9 +1325,12 @@ private fun OutOfHeartsDialog(
                 )
 
                 if (canRevive) {
+                    val reviveInteraction = remember { MutableInteractionSource() }
                     Button(
                         onClick = onReviveAd,
+                        interactionSource = reviveInteraction,
                         modifier = Modifier
+                            .tactilePressScale(interactionSource = reviveInteraction, pressedScale = 0.96f)
                             .fillMaxWidth()
                             .height(52.dp)
                             .testTag("revive_ad_button"),
@@ -1263,14 +1397,9 @@ private fun RewardedOfferDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        Surface(
-            color = palette.surface,
-            shape = RoundedCornerShape(24.dp),
-            border = BorderStroke(1.dp, palette.outline),
-            modifier = Modifier
-                .padding(20.dp)
-                .widthIn(max = 420.dp)
-                .fillMaxWidth()
+        DialogPopSurface(
+            palette = palette,
+            shape = RoundedCornerShape(24.dp)
         ) {
             Column(
                 modifier = Modifier
@@ -1281,9 +1410,12 @@ private fun RewardedOfferDialog(
             ) {
                 Text(title, style = MaterialTheme.typography.headlineSmall, color = palette.onBackground)
                 Text(body, style = MaterialTheme.typography.bodyMedium, color = palette.onMuted, textAlign = TextAlign.Center)
+                val watchInteraction = remember { MutableInteractionSource() }
                 Button(
                     onClick = onWatch,
+                    interactionSource = watchInteraction,
                     modifier = Modifier
+                        .tactilePressScale(interactionSource = watchInteraction, pressedScale = 0.96f)
                         .fillMaxWidth()
                         .height(50.dp)
                         .testTag("watch_rewarded_confirm_button"),
@@ -1303,4 +1435,43 @@ private fun RewardedOfferDialog(
             }
         }
     }
+}
+
+@Composable
+private fun DialogPopSurface(
+    palette: com.example.ui.theme.SlipPathPalette,
+    shape: RoundedCornerShape,
+    content: @Composable () -> Unit
+) {
+    val animationsEnabled = rememberAnimationsEnabled()
+    val progress = remember { Animatable(if (animationsEnabled) 0f else 1f) }
+    LaunchedEffect(Unit) {
+        if (animationsEnabled) {
+            progress.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioLowBouncy,
+                    stiffness = Spring.StiffnessMediumLow
+                )
+            )
+        } else {
+            progress.snapTo(1f)
+        }
+    }
+    Surface(
+        color = palette.surface,
+        shape = shape,
+        border = BorderStroke(1.dp, palette.outline),
+        modifier = Modifier
+            .graphicsLayer {
+                val p = progress.value
+                scaleX = 0.93f + 0.07f * p
+                scaleY = 0.93f + 0.07f * p
+                alpha = p.coerceIn(0f, 1f)
+            }
+            .padding(20.dp)
+            .widthIn(max = 420.dp)
+            .fillMaxWidth(),
+        content = content
+    )
 }
