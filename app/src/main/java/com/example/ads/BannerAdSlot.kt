@@ -54,17 +54,19 @@ fun BannerAdSlot(
 
     var adLoaded by remember { mutableStateOf(false) }
 
+    var isDisposed by remember { mutableStateOf(false) }
+
     val adView = remember {
         AdView(context).apply {
             adUnitId = BuildConfig.AD_UNIT_BANNER
             setAdSize(AdSize.BANNER)
             adListener = object : AdListener() {
                 override fun onAdLoaded() {
-                    adLoaded = true
+                    if (!isDisposed) adLoaded = true
                 }
 
                 override fun onAdFailedToLoad(error: LoadAdError) {
-                    adLoaded = false
+                    if (!isDisposed) adLoaded = false
                 }
             }
             loadAd(AdRequest.Builder().build())
@@ -72,6 +74,7 @@ fun BannerAdSlot(
     }
 
     DisposableEffect(adView, lifecycleOwner) {
+        isDisposed = false
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_RESUME -> adView.resume()
@@ -81,7 +84,9 @@ fun BannerAdSlot(
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
+            isDisposed = true
             lifecycleOwner.lifecycle.removeObserver(observer)
+            adView.adListener = object : AdListener() {}
             adView.destroy()
         }
     }

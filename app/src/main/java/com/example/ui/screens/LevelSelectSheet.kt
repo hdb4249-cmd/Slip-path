@@ -150,7 +150,7 @@ fun LevelSelectSheet(
                             .tactilePressScale(interactionSource = interactionSource, pressedScale = 0.93f)
                             .defaultMinSize(minWidth = 68.dp, minHeight = 76.dp)
                             .clip(RoundedCornerShape(16.dp))
-                            .semantics { contentDescription = cd }
+                            .semantics(mergeDescendants = true) { contentDescription = cd }
                             .clickable(
                                 interactionSource = interactionSource,
                                 indication = ripple(bounded = true),

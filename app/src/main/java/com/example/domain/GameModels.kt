@@ -36,6 +36,13 @@ enum class Direction(val dr: Int, val dc: Int) {
         repeat(((times % 4) + 4) % 4) { d = d.rotateCCW() }
         return d
     }
+
+    fun cwIndex(): Int = when (this) {
+        UP -> 0
+        RIGHT -> 1
+        DOWN -> 2
+        LEFT -> 3
+    }
 }
 
 @Serializable

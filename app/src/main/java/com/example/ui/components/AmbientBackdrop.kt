@@ -1,8 +1,5 @@
 package com.example.ui.components
 
-import android.animation.ValueAnimator
-import android.os.Build
-import android.provider.Settings
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat

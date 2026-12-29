@@ -166,6 +166,18 @@ fun SlipPathBoardCanvas(
         maxTs
     }
 
+    var dealInDone by remember(levelSpawnNanos, dealInWindowNanos, animationsEnabled) {
+        mutableStateOf(!animationsEnabled || System.nanoTime() - levelSpawnNanos >= dealInWindowNanos)
+    }
+    LaunchedEffect(levelSpawnNanos, dealInWindowNanos, animationsEnabled) {
+        if (!dealInDone) {
+            val remainingMs = ((dealInWindowNanos - (System.nanoTime() - levelSpawnNanos)) / 1_000_000L)
+                .coerceAtLeast(0L) + 24L
+            kotlinx.coroutines.delay(remainingMs)
+            dealInDone = true
+        }
+    }
+
     val hasActiveAnims = flyingAnims.isNotEmpty() ||
         nudgeAnims.isNotEmpty() ||
         blockedRays.isNotEmpty() ||
@@ -179,7 +191,7 @@ fun SlipPathBoardCanvas(
         trayRipple != null ||
         popups.isNotEmpty() ||
         holdPreview != null ||
-        (animationsEnabled && System.nanoTime() - levelSpawnNanos < dealInWindowNanos)
+        !dealInDone
 
     var frameNanos by remember { mutableLongStateOf(0L) }
     LaunchedEffect(hasActiveAnims, latestStartNanos) {

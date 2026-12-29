@@ -56,6 +56,7 @@ import com.example.R
 import com.example.ui.components.rememberAnimationsEnabled
 import com.example.ui.theme.LocalSlipPathPalette
 import com.example.ui.theme.TabularNumerals
+import kotlin.math.roundToInt
 
 @Composable
 fun SettingsDialog(
@@ -161,7 +162,7 @@ fun SettingsDialog(
                                 color = palette.onMuted
                             )
                             Text(
-                                text = "${(musicVolume * 100).toInt()}%",
+                                text = "${(musicVolume * 100f).roundToInt()}%",
                                 style = MaterialTheme.typography.labelSmall.copy(
                                     fontFeatureSettings = TabularNumerals
                                 ),

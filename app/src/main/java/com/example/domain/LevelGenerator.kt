@@ -660,11 +660,10 @@ object LevelGenerator {
                 }
                 if (laterNeighbors > 0) iceCandidates.add(tile to laterNeighbors)
             }
-            // Prefer candidates with more neighbors when multi-layer ice is enabled
+            // Prefer candidates with more neighbors when multi-layer ice is enabled (shuffle first for stable tie-breaking; never call RNG inside TimSort comparator)
+            rng.shuffle(iceCandidates)
             if (spec.maxIceLayers >= 2) {
-                iceCandidates.sortByDescending { it.second + rng.nextInt(2) }
-            } else {
-                rng.shuffle(iceCandidates)
+                iceCandidates.sortByDescending { it.second }
             }
             for ((candidate, laterCount) in iceCandidates.take(spec.maxIce)) {
                 val layers = minOf(spec.maxIceLayers, laterCount).coerceAtLeast(1)
@@ -999,13 +998,14 @@ object LevelGenerator {
 
         // Prioritize interior wall/ring portals first so ring holes become active warp hubs
         val allEndpoints = interiorEndpoints + outerEndpoints
+        val partnerEndpoints = outerEndpoints + interiorEndpoints
         val pairs = ArrayList<PortalPair>(count)
         val usedCells = HashSet<CellPos>()
 
         for (e1 in allEndpoints) {
             if (pairs.size >= count) break
             if (e1.cell in usedCells) continue
-            for (e2 in outerEndpoints + interiorEndpoints) {
+            for (e2 in partnerEndpoints) {
                 if (e2 == e1 || e2.cell == e1.cell || e2.cell in usedCells) continue
                 if (e1.side == e2.side) continue
                 val sameRowOpposite =

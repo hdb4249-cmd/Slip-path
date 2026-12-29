@@ -586,7 +586,7 @@ class SlipPathViewModel(
             )
             val ray = eval[t.id]
             if (ray != null && ray.segments.size >= 2) {
-                spawnPortalBursts(ray.segments, active.data.portals, palette, nowNanos, newFlashes, newParticles)
+                spawnPortalBursts(ray.segments, active.data.size, palette, nowNanos, newFlashes, newParticles)
                 spawnDeflectorSparks(ray.segments, palette, nowNanos, newFlashes, newParticles)
             }
         }
@@ -630,15 +630,9 @@ class SlipPathViewModel(
             val nextTile = remainingTiles.firstOrNull { it.pos == pos } ?: continue
             val prevTile = prevById[nextTile.id] ?: continue
             newFlashes.add(FlashPulse(cell = pos, color = palette.primary, startNanos = nowNanos, durationNanos = 320_000_000L))
-            // Visual delta from previous direction into new CW direction (-90° * turns)
-            val cwSteps = ((nextTile.direction.ordinal - prevTile.direction.ordinal) + 4) % 4
-            val fromDeg = when (prevTile.direction to nextTile.direction) {
-                Direction.UP to Direction.RIGHT,
-                Direction.RIGHT to Direction.DOWN,
-                Direction.DOWN to Direction.LEFT,
-                Direction.LEFT to Direction.UP -> -90f
-                else -> -90f * cwSteps.coerceAtLeast(1)
-            }
+            // Exact clockwise step delta using UP=0, RIGHT=1, DOWN=2, LEFT=3 (not enum ordinal!)
+            val cwSteps = ((nextTile.direction.cwIndex() - prevTile.direction.cwIndex()) + 4) % 4
+            val fromDeg = -90f * cwSteps.coerceAtLeast(1)
             newRotatePops.add(RotatePopAnim(tileId = nextTile.id, fromDegrees = fromDeg, startNanos = nowNanos))
         }
 
@@ -785,9 +779,25 @@ class SlipPathViewModel(
         }
     }
 
+    /**
+     * Inverts cubic smoothstep s*s*(3 - 2*s) on [0, 1] so burst delays hit the exact frame
+     * the eased flying tile reaches a portal gate or deflector mirror.
+     */
+    private fun invertSmoothstep(targetProgress: Float): Float {
+        val y = targetProgress.coerceIn(0f, 1f)
+        var lo = 0f
+        var hi = 1f
+        repeat(10) {
+            val mid = (lo + hi) * 0.5f
+            val valMid = mid * mid * (3f - 2f * mid)
+            if (valMid < y) lo = mid else hi = mid
+        }
+        return (lo + hi) * 0.5f
+    }
+
     private fun spawnPortalBursts(
         segments: List<RaySegment>,
-        portals: List<com.example.domain.PortalPair>,
+        boardSize: Int,
         palette: SlipPathPalette,
         nowNanos: Long,
         outFlashes: MutableList<FlashPulse>,
@@ -801,32 +811,36 @@ class SlipPathViewModel(
             segLengths[i] = d
             totalLen += d
         }
+        val maxIdx = (boardSize - 1).coerceAtLeast(0)
         val animDurationNanos = 380_000_000f
         var cumulative = 0f
         for (i in 0 until segments.lastIndex) {
             val seg = segments[i]
             cumulative += segLengths[i]
             val portalId = seg.exitsViaPortalId ?: continue
-            val pair = portals.firstOrNull { it.pairId == portalId } ?: continue
-            val delayNanos = ((cumulative / totalLen) * animDurationNanos).toLong().coerceAtLeast(0L)
-            // Use roundToInt() so +/-0.55f edge offsets map back to the exact portal cell
-            val exitPos = CellPos(seg.toRow.roundToInt().coerceAtLeast(0), seg.toCol.roundToInt().coerceAtLeast(0))
+            val delayNanos = (invertSmoothstep(cumulative / totalLen) * animDurationNanos).toLong().coerceAtLeast(0L)
+            // Use roundToInt() and clamp inside board so +/-0.55f edge offsets map back to the exact portal cell
+            val exitPos = CellPos(
+                seg.toRow.roundToInt().coerceIn(0, maxIdx),
+                seg.toCol.roundToInt().coerceIn(0, maxIdx)
+            )
             val nextSeg = segments[i + 1]
-            val enterPos = CellPos(nextSeg.fromRow.roundToInt().coerceAtLeast(0), nextSeg.fromCol.roundToInt().coerceAtLeast(0))
+            val enterPos = CellPos(
+                nextSeg.fromRow.roundToInt().coerceIn(0, maxIdx),
+                nextSeg.fromCol.roundToInt().coerceIn(0, maxIdx)
+            )
             val pairColor = when (portalId % 3) {
                 0 -> palette.portalA
                 1 -> palette.portalB
                 else -> palette.warning
             }
-            val exitAccent = pairColor
-            val enterAccent = pairColor
 
-            outFlashes.add(FlashPulse(cell = exitPos, color = exitAccent, startNanos = nowNanos, delayNanos = delayNanos))
+            outFlashes.add(FlashPulse(cell = exitPos, color = pairColor, startNanos = nowNanos, delayNanos = delayNanos))
             outParticles.add(
                 ParticleBurst(
                     originRow = seg.toRow,
                     originCol = seg.toCol,
-                    color = exitAccent,
+                    color = pairColor,
                     startNanos = nowNanos,
                     seed = burstSeed++,
                     delayNanos = delayNanos,
@@ -834,13 +848,13 @@ class SlipPathViewModel(
                 )
             )
             outFlashes.add(
-                FlashPulse(cell = enterPos, color = enterAccent, startNanos = nowNanos, delayNanos = delayNanos + 28_000_000L)
+                FlashPulse(cell = enterPos, color = pairColor, startNanos = nowNanos, delayNanos = delayNanos + 28_000_000L)
             )
             outParticles.add(
                 ParticleBurst(
                     originRow = nextSeg.fromRow,
                     originCol = nextSeg.fromCol,
-                    color = enterAccent,
+                    color = pairColor,
                     startNanos = nowNanos,
                     seed = burstSeed++,
                     delayNanos = delayNanos + 28_000_000L,
@@ -871,7 +885,7 @@ class SlipPathViewModel(
             val seg = segments[i]
             cumulative += segLengths[i]
             val bounceCell = seg.bouncedAtDeflector ?: continue
-            val delayNanos = ((cumulative / totalLen) * animDurationNanos).toLong().coerceAtLeast(0L)
+            val delayNanos = (invertSmoothstep(cumulative / totalLen) * animDurationNanos).toLong().coerceAtLeast(0L)
             outFlashes.add(FlashPulse(cell = bounceCell, color = palette.arrowRight, startNanos = nowNanos, delayNanos = delayNanos, durationNanos = 320_000_000L))
             outParticles.add(
                 ParticleBurst(
@@ -1232,6 +1246,12 @@ class SlipPathViewModel(
         if (hintId != null) {
             applyHintHighlight(active, hintId)
             _events.tryEmit(SlipPathEvent.ShowMessage(R.string.msg_hint_highlighted))
+        } else {
+            // Never let a player watch a rewarded ad for nothing on a dead-end spinner board
+            viewModelScope.launch {
+                repository.update { it.copy(hints = it.hints + 1) }
+            }
+            _events.tryEmit(SlipPathEvent.ShowMessage(R.string.msg_try_shuffle))
         }
     }
 

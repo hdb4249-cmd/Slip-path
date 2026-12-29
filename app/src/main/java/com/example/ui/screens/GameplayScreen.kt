@@ -755,7 +755,7 @@ private fun BoardArea(
     val maskSet = remember(active.data) { active.data.maskSet }
     val wallSet = remember(active.data) { active.data.wallSet }
     val deflectorMap = remember(active.data) { active.data.deflectorMap }
-    val onboardingStarterId = remember(active.data, active.movesTaken) {
+    val onboardingStarterId = remember(active.data, active.tiles, active.movesTaken) {
         if (active.data.mode == GameMode.CLASSIC && active.data.levelNumber == 1 && active.movesTaken == 0) {
             RayTracer.findNextHintTileId(
                 size = active.data.size,
@@ -991,24 +991,33 @@ private fun LevelCompleteDialog(
     onSystemShare: () -> Unit
 ) {
     val palette = LocalSlipPathPalette.current
-    var showStar1 by remember { mutableStateOf(false) }
-    var showStar2 by remember { mutableStateOf(false) }
-    var showStar3 by remember { mutableStateOf(false) }
-    var coinsTarget by remember(active.lastCoinsEarned) { mutableStateOf(0) }
+    val animationsEnabled = rememberAnimationsEnabled()
+    var showStar1 by remember { mutableStateOf(!animationsEnabled) }
+    var showStar2 by remember { mutableStateOf(!animationsEnabled) }
+    var showStar3 by remember { mutableStateOf(!animationsEnabled) }
+    var coinsTarget by remember(active.lastCoinsEarned) {
+        mutableStateOf(if (animationsEnabled) 0 else active.lastCoinsEarned)
+    }
 
-    LaunchedEffect(active.lastStarsEarned, active.lastCoinsEarned) {
+    LaunchedEffect(active.lastStarsEarned, active.lastCoinsEarned, animationsEnabled) {
         coinsTarget = active.lastCoinsEarned
-        delay(120L)
-        showStar1 = true
-        delay(160L)
-        showStar2 = true
-        delay(160L)
-        showStar3 = true
+        if (!animationsEnabled) {
+            showStar1 = true
+            showStar2 = true
+            showStar3 = true
+        } else {
+            delay(120L)
+            showStar1 = true
+            delay(160L)
+            showStar2 = true
+            delay(160L)
+            showStar3 = true
+        }
     }
 
     val animatedCoins by animateIntAsState(
         targetValue = coinsTarget,
-        animationSpec = tween(durationMillis = 520),
+        animationSpec = tween(durationMillis = if (animationsEnabled) 520 else 0),
         label = "coin_countup"
     )
 
@@ -1058,7 +1067,7 @@ private fun LevelCompleteDialog(
                     }
                 }
 
-                if (active.isNewBestScore || active.beatParTime) {
+                if (active.isNewBestScore || active.parBonusCoins > 0) {
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically

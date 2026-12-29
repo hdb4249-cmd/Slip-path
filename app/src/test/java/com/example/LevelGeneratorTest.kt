@@ -311,4 +311,16 @@ class LevelGeneratorTest {
         assertEquals(level45.initialTiles.size, reshuffled45!!.size)
         assertNotNull(RayTracer.solve(level45.size, reshuffled45, level45.portals, level45.maskSet, level45.wallSet, level45.deflectorMap))
     }
+
+    @Test
+    fun directionCwIndex_matchesRotateCWSteps() {
+        for (start in Direction.entries) {
+            var cur = start
+            for (steps in 0 until 4) {
+                val delta = ((cur.cwIndex() - start.cwIndex()) + 4) % 4
+                assertEquals("CW delta from $start to $cur", steps, delta)
+                cur = cur.rotateCW()
+            }
+        }
+    }
 }
