@@ -919,7 +919,7 @@ object LevelGenerator {
         count: Int
     ): List<CellPos> {
         if (count <= 0 || size < 5) return emptyList()
-        // Pick interior cells with at least 3 active orthogonal neighbors so pillars never pinch off lanes
+        // Pick interior cells with all 4 orthogonal neighbors active so pillars never pinch off lanes
         val candidates = maskCells.filter { cell ->
             cell.row in 1 until (size - 1) &&
                 cell.col in 1 until (size - 1) &&

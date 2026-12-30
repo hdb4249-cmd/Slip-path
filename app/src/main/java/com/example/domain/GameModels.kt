@@ -43,6 +43,9 @@ enum class Direction(val dr: Int, val dc: Int) {
         DOWN -> 2
         LEFT -> 3
     }
+
+    fun clockwiseStepsTo(target: Direction): Int =
+        ((target.cwIndex() - cwIndex()) + 4) % 4
 }
 
 @Serializable
@@ -215,6 +218,7 @@ data class PlayerProgress(
     val dailyStreak: Int = 0,
     val lastDailyCompletedIso: String? = null,
     val dailyBestTimeSeconds: Int? = null,
+    val dailyBestTimesBySize: Map<Int, Int> = emptyMap(),
     val dailyLastShareText: String? = null,
     val unlockedThemeIds: Set<String> = setOf("obsidian_pulse"),
     val selectedThemeId: String = "obsidian_pulse",

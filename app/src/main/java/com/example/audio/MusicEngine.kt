@@ -45,6 +45,7 @@ class MusicEngine(private val application: Application) : DefaultLifecycleObserv
     @Volatile private var targetVolume: Float = 0.45f
     @Volatile private var isAppInForeground: Boolean = true
     @Volatile private var isPausedForAd: Boolean = false
+    @Volatile private var wasPlayingBeforeAd: Boolean = false
     @Volatile private var hasAudioFocus: Boolean = false
     @Volatile private var pausedByAudioFocusLoss: Boolean = false
 
@@ -122,12 +123,22 @@ class MusicEngine(private val application: Application) : DefaultLifecycleObserv
 
     fun setPausedForAd(paused: Boolean) {
         mainHandler.post {
-            isPausedForAd = paused
             if (paused) {
+                wasPlayingBeforeAd = musicEnabled &&
+                    isAppInForeground &&
+                    !pausedByAudioFocusLoss &&
+                    (hasAudioFocus || runCatching { activePlayer?.isPlaying == true }.getOrDefault(false) || preparingPlayer != null)
+                isPausedForAd = true
                 pausePlaybackSoftly(abandonFocus = true)
-            } else if (musicEnabled && isAppInForeground && !pausedByAudioFocusLoss) {
-                if (ensureAudioFocus(respectExternalMusic = true)) {
-                    resumeOrStart()
+            } else {
+                val shouldRestore = wasPlayingBeforeAd
+                wasPlayingBeforeAd = false
+                isPausedForAd = false
+                if (musicEnabled && isAppInForeground && !pausedByAudioFocusLoss) {
+                    // Bypass transient isMusicActive check from the closing ad WebView if we held focus before the ad.
+                    if (ensureAudioFocus(respectExternalMusic = !shouldRestore)) {
+                        resumeOrStart()
+                    }
                 }
             }
         }

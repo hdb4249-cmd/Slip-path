@@ -153,6 +153,9 @@ class SlipPathViewModel(
     private var animCleanupJob: Job? = null
     private var comboExpiryJob: Job? = null
     private var persistJob: Job? = null
+    private var hintJob: Job? = null
+    private var deadlockCheckJob: Job? = null
+    @Volatile private var isEquippingShield: Boolean = false
     @Volatile private var isAppInForeground: Boolean = true
     private var lastMusicSettings: Triple<String, Boolean, Float>? = null
     private var lastPreviewMusicVolume: Float = 0.45f
@@ -254,6 +257,10 @@ class SlipPathViewModel(
         animCleanupJob = null
         comboExpiryJob?.cancel()
         comboExpiryJob = null
+        hintJob?.cancel()
+        hintJob = null
+        deadlockCheckJob?.cancel()
+        deadlockCheckJob = null
         persistActiveSession(immediate = true)
         stopTimer()
         _uiState.update {
@@ -287,6 +294,10 @@ class SlipPathViewModel(
         animCleanupJob = null
         comboExpiryJob?.cancel()
         comboExpiryJob = null
+        hintJob?.cancel()
+        hintJob = null
+        deadlockCheckJob?.cancel()
+        deadlockCheckJob = null
         val levelData = LevelData(
             mode = saved.mode,
             levelNumber = saved.levelNumber,
@@ -371,6 +382,10 @@ class SlipPathViewModel(
         comboExpiryJob = null
         persistJob?.cancel()
         persistJob = null
+        hintJob?.cancel()
+        hintJob = null
+        deadlockCheckJob?.cancel()
+        deadlockCheckJob = null
         stopTimer()
         _uiState.update {
             it.copy(
@@ -544,10 +559,10 @@ class SlipPathViewModel(
 
         val usedPortal = eval.values.any { it.usedPortalIds.isNotEmpty() }
         val usedDeflector = eval.values.any { it.bouncedDeflectors.isNotEmpty() }
-        if (usedPortal) {
-            soundEngine.playWarp(view)
-        } else {
-            soundEngine.playClear(scoreRes.soundPitchRate, view)
+        when {
+            usedPortal -> soundEngine.playWarp(view)
+            usedDeflector -> soundEngine.playDeflect(view)
+            else -> soundEngine.playClear(scoreRes.soundPitchRate, view)
         }
 
         val groupIds = group.map { it.id }.toHashSet()
@@ -561,8 +576,11 @@ class SlipPathViewModel(
         if (meltedPositions.isNotEmpty()) {
             soundEngine.playIceMelt()
         }
-        if (unlockedPositions.isNotEmpty() && !usedPortal) {
-            soundEngine.playWarp()
+        if (unlockedPositions.isNotEmpty()) {
+            soundEngine.playUnlock()
+        }
+        if (rotatedPositions.isNotEmpty()) {
+            soundEngine.playSpin()
         }
 
         val palette = state.activePalette
@@ -630,13 +648,16 @@ class SlipPathViewModel(
             val nextTile = remainingTiles.firstOrNull { it.pos == pos } ?: continue
             val prevTile = prevById[nextTile.id] ?: continue
             newFlashes.add(FlashPulse(cell = pos, color = palette.primary, startNanos = nowNanos, durationNanos = 320_000_000L))
-            // Exact clockwise step delta using UP=0, RIGHT=1, DOWN=2, LEFT=3 (not enum ordinal!)
-            val cwSteps = ((nextTile.direction.cwIndex() - prevTile.direction.cwIndex()) + 4) % 4
-            val fromDeg = -90f * cwSteps.coerceAtLeast(1)
+            // Visual delta from previous direction into new CW direction using true clockwise steps (not enum ordinal!)
+            val cwSteps = effects.rotatedSteps[pos]
+                ?: prevTile.direction.clockwiseStepsTo(nextTile.direction).takeIf { it > 0 }
+                ?: 1
+            val fromDeg = -90f * cwSteps
             newRotatePops.add(RotatePopAnim(tileId = nextTile.id, fromDegrees = fromDeg, startNanos = nowNanos))
         }
 
         val anchor = group.first()
+        val secondaryPopupRow = if (anchor.row == 0) anchor.row + 0.55f else anchor.row - 0.55f
         val newPopups = ArrayList<FloatingTextPopup>(4)
         newPopups.add(
             FloatingTextPopup(
@@ -652,7 +673,7 @@ class SlipPathViewModel(
             newPopups.add(
                 FloatingTextPopup(
                     id = nextPopupId++,
-                    originRow = (anchor.row - 0.55f).coerceAtLeast(0.15f),
+                    originRow = secondaryPopupRow,
                     originCol = anchor.col.toFloat(),
                     text = "${scoreRes.nextCombo}x COMBO!",
                     color = palette.warningText,
@@ -664,7 +685,7 @@ class SlipPathViewModel(
             newPopups.add(
                 FloatingTextPopup(
                     id = nextPopupId++,
-                    originRow = (anchor.row - 0.55f).coerceAtLeast(0.15f),
+                    originRow = secondaryPopupRow,
                     originCol = anchor.col.toFloat(),
                     text = "WARP!",
                     color = palette.portalA,
@@ -676,7 +697,7 @@ class SlipPathViewModel(
             newPopups.add(
                 FloatingTextPopup(
                     id = nextPopupId++,
-                    originRow = (anchor.row - 0.55f).coerceAtLeast(0.15f),
+                    originRow = secondaryPopupRow,
                     originCol = anchor.col.toFloat(),
                     text = "BOUNCE!",
                     color = palette.arrowRight,
@@ -772,10 +793,46 @@ class SlipPathViewModel(
         if (isBoardCleared) {
             comboExpiryJob?.cancel()
             comboExpiryJob = null
+            deadlockCheckJob?.cancel()
+            deadlockCheckJob = null
             completeLevel(updatedActive, view)
         } else {
             scheduleComboExpiry(nowMs)
             persistActiveSession(immediate = false)
+            if (rotatedPositions.isNotEmpty() || remainingTiles.any { it.rotateOnNeighborClear }) {
+                scheduleDeadlockCheck(updatedActive)
+            }
+        }
+    }
+
+    private fun scheduleDeadlockCheck(active: ActiveLevelState) {
+        deadlockCheckJob?.cancel()
+        if (active.tiles.isEmpty()) return
+        val expectedMode = active.data.mode
+        val expectedLevel = active.data.levelNumber
+        val expectedMoves = active.movesTaken
+        deadlockCheckJob = viewModelScope.launch {
+            val noMovesLeft = withContext(Dispatchers.Default) {
+                RayTracer.countAvailableMoves(
+                    size = active.data.size,
+                    tiles = active.tiles,
+                    portals = active.data.portals,
+                    maskCells = active.data.maskSet,
+                    wallCells = active.data.wallSet,
+                    deflectors = active.data.deflectorMap
+                ) == 0
+            }
+            if (noMovesLeft) {
+                val live = _uiState.value.activeLevel ?: return@launch
+                if (_uiState.value.overlay == GameplayOverlay.NONE &&
+                    !live.isLevelClearing &&
+                    live.data.mode == expectedMode &&
+                    live.data.levelNumber == expectedLevel &&
+                    live.movesTaken == expectedMoves
+                ) {
+                    _events.tryEmit(SlipPathEvent.ShowMessage(R.string.msg_deadlock_detected))
+                }
+            }
         }
     }
 
@@ -1079,9 +1136,12 @@ class SlipPathViewModel(
         val isNewBestScore = active.score > prevBestScore && active.score > 0
         val failKey = scoreKey
 
-        val shareCard = if (active.data.mode == GameMode.DAILY) {
-            val todayIso = LocalDate.now().toString()
-            val yesterdayIso = LocalDate.now().minusDays(1).toString()
+        val dailyDate = if (active.data.mode == GameMode.DAILY) {
+            parseDailyDate(active.data.levelNumber)
+        } else null
+        val shareCard = if (dailyDate != null) {
+            val todayIso = dailyDate.toString()
+            val yesterdayIso = dailyDate.minusDays(1).toString()
             val projectedStreak = when {
                 progSnapshot.lastDailyCompletedIso == todayIso -> progSnapshot.dailyStreak.coerceAtLeast(1)
                 progSnapshot.lastDailyCompletedIso == yesterdayIso -> progSnapshot.dailyStreak + 1
@@ -1129,19 +1189,14 @@ class SlipPathViewModel(
                 }
                 GameMode.DAILY -> {
                     isNewDailyBest = repository.recordDailyCompletion(
-                        today = LocalDate.now(),
+                        today = dailyDate ?: LocalDate.now(),
                         elapsedSeconds = active.elapsedSeconds,
                         shareCard = shareCard.orEmpty(),
-                        coinsEarned = coins
+                        coinsEarned = coins,
+                        scoreKey = scoreKey,
+                        score = active.score,
+                        boardSize = active.data.size
                     )
-                    if (isNewBestScore) {
-                        repository.update { p ->
-                            val existingScore = p.bestScores[scoreKey] ?: 0
-                            if (active.score > existingScore) {
-                                p.copy(bestScores = p.bestScores + (scoreKey to active.score))
-                            } else p
-                        }
-                    }
                 }
                 GameMode.ZEN -> {
                     repository.update { p ->
@@ -1177,6 +1232,14 @@ class SlipPathViewModel(
         }
     }
 
+    private fun parseDailyDate(seedInt: Int): LocalDate =
+        runCatching {
+            val year = seedInt / 10000
+            val month = (seedInt / 100) % 100
+            val day = seedInt % 100
+            LocalDate.of(year, month, day)
+        }.getOrElse { LocalDate.now() }
+
     fun onNextLevelAfterComplete() {
         val active = _uiState.value.activeLevel ?: return
         when (active.data.mode) {
@@ -1206,7 +1269,7 @@ class SlipPathViewModel(
     fun useHint(view: View? = null) {
         val state = _uiState.value
         val active = state.activeLevel ?: return
-        if (state.overlay != GameplayOverlay.NONE || active.isLevelClearing) return
+        if (state.overlay != GameplayOverlay.NONE || active.isLevelClearing || hintJob?.isActive == true) return
         soundEngine.playTap(view)
 
         if (state.progress.hints <= 0) {
@@ -1214,44 +1277,80 @@ class SlipPathViewModel(
             return
         }
 
-        val hintId = RayTracer.findNextHintTileId(
-            size = active.data.size,
-            tiles = active.tiles,
-            portals = active.data.portals,
-            maskCells = active.data.maskSet,
-            wallCells = active.data.wallSet,
-            deflectors = active.data.deflectorMap
-        )
-        if (hintId == null) {
-            _events.tryEmit(SlipPathEvent.ShowMessage(R.string.msg_try_shuffle))
-            return
-        }
-        applyHintHighlight(active, hintId)
-        viewModelScope.launch {
-            repository.update { it.copy(hints = (it.hints - 1).coerceAtLeast(0)) }
+        val expectedMode = active.data.mode
+        val expectedLevel = active.data.levelNumber
+        val expectedMoves = active.movesTaken
+
+        hintJob = viewModelScope.launch {
+            val hintId = withContext(Dispatchers.Default) {
+                RayTracer.findNextHintTileId(
+                    size = active.data.size,
+                    tiles = active.tiles,
+                    portals = active.data.portals,
+                    maskCells = active.data.maskSet,
+                    wallCells = active.data.wallSet,
+                    deflectors = active.data.deflectorMap
+                )
+            }
+            val live = _uiState.value.activeLevel ?: return@launch
+            if (_uiState.value.overlay != GameplayOverlay.NONE ||
+                live.isLevelClearing ||
+                live.data.mode != expectedMode ||
+                live.data.levelNumber != expectedLevel ||
+                live.movesTaken != expectedMoves
+            ) {
+                return@launch
+            }
+            if (hintId == null) {
+                _events.tryEmit(SlipPathEvent.ShowMessage(R.string.msg_try_shuffle))
+                return@launch
+            }
+            if (!repository.tryConsumeHint()) {
+                _uiState.update { it.copy(overlay = GameplayOverlay.REWARDED_PROMPT_HINT) }
+                return@launch
+            }
+            val freshLive = _uiState.value.activeLevel ?: return@launch
+            applyHintHighlight(freshLive, hintId)
         }
     }
 
     fun grantHintFromAd() {
         _uiState.update { it.copy(overlay = GameplayOverlay.NONE) }
         val active = _uiState.value.activeLevel ?: return
-        val hintId = RayTracer.findNextHintTileId(
-            size = active.data.size,
-            tiles = active.tiles,
-            portals = active.data.portals,
-            maskCells = active.data.maskSet,
-            wallCells = active.data.wallSet,
-            deflectors = active.data.deflectorMap
-        )
-        if (hintId != null) {
-            applyHintHighlight(active, hintId)
-            _events.tryEmit(SlipPathEvent.ShowMessage(R.string.msg_hint_highlighted))
-        } else {
-            // Never let a player watch a rewarded ad for nothing on a dead-end spinner board
-            viewModelScope.launch {
-                repository.update { it.copy(hints = it.hints + 1) }
+        if (hintJob?.isActive == true) return
+        val expectedMode = active.data.mode
+        val expectedLevel = active.data.levelNumber
+        val expectedMoves = active.movesTaken
+
+        hintJob = viewModelScope.launch {
+            val hintId = withContext(Dispatchers.Default) {
+                RayTracer.findNextHintTileId(
+                    size = active.data.size,
+                    tiles = active.tiles,
+                    portals = active.data.portals,
+                    maskCells = active.data.maskSet,
+                    wallCells = active.data.wallSet,
+                    deflectors = active.data.deflectorMap
+                )
             }
-            _events.tryEmit(SlipPathEvent.ShowMessage(R.string.msg_try_shuffle))
+            if (hintId != null) {
+                val live = _uiState.value.activeLevel
+                if (live != null &&
+                    !live.isLevelClearing &&
+                    live.data.mode == expectedMode &&
+                    live.data.levelNumber == expectedLevel &&
+                    live.movesTaken == expectedMoves
+                ) {
+                    applyHintHighlight(live, hintId)
+                    _events.tryEmit(SlipPathEvent.ShowMessage(R.string.msg_hint_highlighted))
+                } else {
+                    repository.update { it.copy(hints = it.hints + 1) }
+                }
+            } else {
+                // Never leave a player empty-handed after watching a rewarded video ad.
+                repository.update { it.copy(hints = it.hints + 1) }
+                _events.tryEmit(SlipPathEvent.ShowMessage(R.string.msg_try_shuffle))
+            }
         }
     }
 
@@ -1290,6 +1389,8 @@ class SlipPathViewModel(
         if (active.isLevelClearing || active.undosLeft <= 0 || active.undoStack.isEmpty()) return
         comboExpiryJob?.cancel()
         comboExpiryJob = null
+        deadlockCheckJob?.cancel()
+        deadlockCheckJob = null
         soundEngine.playTap(view)
         val snap = active.undoStack.last()
         _uiState.update {
@@ -1371,21 +1472,47 @@ class SlipPathViewModel(
     fun onShieldButtonTapped(view: View? = null) {
         val state = _uiState.value
         val active = state.activeLevel ?: return
-        if (state.overlay != GameplayOverlay.NONE || active.isLevelClearing) return
+        if (state.overlay != GameplayOverlay.NONE || active.isLevelClearing || isEquippingShield) return
         soundEngine.playTap(view)
         if (active.data.mode == GameMode.ZEN) {
             _events.tryEmit(SlipPathEvent.ShowMessage(R.string.msg_zen_unlimited))
             return
         }
         if (state.progress.shields > 0) {
-            _uiState.update {
-                it.copy(activeLevel = active.copy(shieldsRemaining = active.shieldsRemaining + 1))
-            }
+            isEquippingShield = true
+            val expectedMode = active.data.mode
+            val expectedLevel = active.data.levelNumber
             viewModelScope.launch {
-                repository.update { it.copy(shields = (it.shields - 1).coerceAtLeast(0)) }
+                try {
+                    if (repository.tryConsumeShield()) {
+                        var equipped = false
+                        _uiState.update { current ->
+                            val live = current.activeLevel
+                            if (live != null &&
+                                !live.isLevelClearing &&
+                                live.data.mode == expectedMode &&
+                                live.data.levelNumber == expectedLevel
+                            ) {
+                                equipped = true
+                                current.copy(activeLevel = live.copy(shieldsRemaining = live.shieldsRemaining + 1))
+                            } else {
+                                current
+                            }
+                        }
+                        if (equipped) {
+                            _events.tryEmit(SlipPathEvent.ShowMessage(R.string.msg_shield_equipped))
+                            persistActiveSession()
+                        } else {
+                            // Refund if player left the level while consuming.
+                            repository.update { it.copy(shields = it.shields + 1) }
+                        }
+                    } else {
+                        _uiState.update { it.copy(overlay = GameplayOverlay.REWARDED_PROMPT_SHIELD) }
+                    }
+                } finally {
+                    isEquippingShield = false
+                }
             }
-            _events.tryEmit(SlipPathEvent.ShowMessage(R.string.msg_shield_equipped))
-            persistActiveSession()
         } else {
             _uiState.update { it.copy(overlay = GameplayOverlay.REWARDED_PROMPT_SHIELD) }
         }
@@ -1424,6 +1551,7 @@ class SlipPathViewModel(
         val failKey = "${active.data.mode}_${active.data.levelNumber}"
         val nextLvl = active.data.levelNumber + 1
         viewModelScope.launch {
+            // Await session clearing before starting the next level so clearSession never wipes the new session.
             repository.clearSession(GameMode.CLASSIC)
             repository.update { p ->
                 p.copy(
@@ -1432,8 +1560,8 @@ class SlipPathViewModel(
                     consecutiveFailures = p.consecutiveFailures - failKey
                 )
             }
+            generateAndStart(GameMode.CLASSIC, nextLvl, nextLvl, isReplay = false)
         }
-        generateAndStart(GameMode.CLASSIC, nextLvl, nextLvl, isReplay = false)
     }
 
     fun requestResetConfirmation() {
@@ -1454,6 +1582,10 @@ class SlipPathViewModel(
         animCleanupJob = null
         comboExpiryJob?.cancel()
         comboExpiryJob = null
+        hintJob?.cancel()
+        hintJob = null
+        deadlockCheckJob?.cancel()
+        deadlockCheckJob = null
         _uiState.update {
             it.copy(
                 overlay = GameplayOverlay.NONE,
@@ -1613,8 +1745,11 @@ class SlipPathViewModel(
         clearFinaleJob?.cancel()
         animCleanupJob?.cancel()
         comboExpiryJob?.cancel()
-        persistActiveSession(immediate = true)
+        persistJob?.cancel()
+        hintJob?.cancel()
+        deadlockCheckJob?.cancel()
         stopTimer()
+        // Active session persistence is already triggered in onAppBackgrounded() (ON_STOP) while viewModelScope is live.
         super.onCleared()
     }
 }

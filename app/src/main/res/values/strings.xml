@@ -119,4 +119,5 @@
     <string name="theme_unlock_action">Unlock</string>
     <string name="theme_remaining_coins">%1$d more to unlock</string>
     <string name="tiles_remaining_label">%1$d left</string>
+    <string name="msg_deadlock_detected">No clear moves left — try Undo, Shuffle, or Restart</string>
 </resources>

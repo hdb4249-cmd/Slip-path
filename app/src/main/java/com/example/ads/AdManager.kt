@@ -366,7 +366,13 @@ class AdManager(private val application: Application) :
                 finishOnce()
             }
         }
-        ad.show(activity)
+        runCatching {
+            ad.show(activity)
+        }.onFailure {
+            setFullScreenAdShowing(false)
+            preloadInterstitial()
+            finishOnce()
+        }
     }
 
     fun showRewarded(
@@ -422,8 +428,14 @@ class AdManager(private val application: Application) :
             }
         }
 
-        ad.show(activity) {
-            rewardGranted.set(true)
+        runCatching {
+            ad.show(activity) {
+                rewardGranted.set(true)
+            }
+        }.onFailure {
+            setFullScreenAdShowing(false)
+            preloadRewarded()
+            dispatchUnavailableOnce()
         }
     }
 
@@ -465,7 +477,12 @@ class AdManager(private val application: Application) :
                 preloadAppOpen()
             }
         }
-        ad.show(activity!!)
+        runCatching {
+            ad.show(activity!!)
+        }.onFailure {
+            setFullScreenAdShowing(false)
+            preloadAppOpen()
+        }
     }
 
     override fun onStop(owner: LifecycleOwner) {

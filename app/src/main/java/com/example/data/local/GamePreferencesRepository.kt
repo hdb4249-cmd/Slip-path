@@ -155,11 +155,42 @@ class GamePreferencesRepository(
         }
     }
 
+    suspend fun tryConsumeHint(): Boolean {
+        var consumed = false
+        update { progress ->
+            consumed = false
+            if (progress.hints > 0) {
+                consumed = true
+                progress.copy(hints = progress.hints - 1)
+            } else {
+                progress
+            }
+        }
+        return consumed
+    }
+
+    suspend fun tryConsumeShield(): Boolean {
+        var consumed = false
+        update { progress ->
+            consumed = false
+            if (progress.shields > 0) {
+                consumed = true
+                progress.copy(shields = progress.shields - 1)
+            } else {
+                progress
+            }
+        }
+        return consumed
+    }
+
     suspend fun recordDailyCompletion(
         today: LocalDate,
         elapsedSeconds: Int,
         shareCard: String,
-        coinsEarned: Int
+        coinsEarned: Int,
+        scoreKey: String? = null,
+        score: Int = 0,
+        boardSize: Int? = null
     ): Boolean {
         val todayIso = today.toString()
         val yesterdayIso = today.minusDays(1).toString()
@@ -179,22 +210,46 @@ class GamePreferencesRepository(
                 }
             }
 
+            // Preserve any legacy embedded classic session inside its split key before clearing embedded fields.
+            if (parsed.savedClassicSession != null && prefs[classicSessionKey] == null) {
+                prefs[classicSessionKey] = json.encodeToString(parsed.savedClassicSession)
+            }
+
             val alreadyDone = parsed.lastDailyCompletedIso == todayIso
             val nextStreak = when {
                 alreadyDone -> parsed.dailyStreak.coerceAtLeast(1)
                 parsed.lastDailyCompletedIso == yesterdayIso -> parsed.dailyStreak + 1
                 else -> 1
             }
-            val prevBest = parsed.dailyBestTimeSeconds
-            isNewBest = prevBest == null || elapsedSeconds < prevBest
-            val bestTime = prevBest?.let { minOf(it, elapsedSeconds) } ?: elapsedSeconds
+
+            val prevGlobalBest = parsed.dailyBestTimeSeconds
+            val globalBest = prevGlobalBest?.let { minOf(it, elapsedSeconds) } ?: elapsedSeconds
+            val nextBestBySize = if (boardSize != null) {
+                val prevForSize = parsed.dailyBestTimesBySize[boardSize]
+                isNewBest = prevForSize == null || elapsedSeconds < prevForSize
+                val bestForSize = prevForSize?.let { minOf(it, elapsedSeconds) } ?: elapsedSeconds
+                parsed.dailyBestTimesBySize + (boardSize to bestForSize)
+            } else {
+                isNewBest = prevGlobalBest == null || elapsedSeconds < prevGlobalBest
+                parsed.dailyBestTimesBySize
+            }
+
+            val updatedScores = if (scoreKey != null && score > (parsed.bestScores[scoreKey] ?: 0)) {
+                parsed.bestScores + (scoreKey to score)
+            } else {
+                parsed.bestScores
+            }
+
             val updated = parsed.copy(
                 schemaVersion = PlayerProgress.CURRENT_SCHEMA_VERSION,
                 coins = parsed.coins + coinsEarned,
                 dailyStreak = nextStreak,
                 lastDailyCompletedIso = todayIso,
-                dailyBestTimeSeconds = bestTime,
+                dailyBestTimeSeconds = globalBest,
+                dailyBestTimesBySize = nextBestBySize,
+                bestScores = updatedScores,
                 dailyLastShareText = shareCard,
+                savedClassicSession = null,
                 savedDailySession = null
             )
             prefs[progressKey] = json.encodeToString(updated)

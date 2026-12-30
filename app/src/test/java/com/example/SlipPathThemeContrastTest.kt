@@ -42,15 +42,10 @@ class SlipPathThemeContrastTest {
             assertContrast("${p.id} tileInk/arrowDown", p.tileInk, p.arrowDown)
             assertContrast("${p.id} tileInk/arrowLeft", p.tileInk, p.arrowLeft)
             assertContrast("${p.id} warningText/surface", p.warningText, p.surface)
+            assertContrast("${p.id} iceTint/background", p.iceTint, p.background)
+            assertContrast("${p.id} iceTint/surface", p.iceTint, p.surface)
+            assertContrast("${p.id} danger/surface", p.danger, p.surface)
+            assertContrast("${p.id} arrowLeft/surface", p.arrowLeft, p.surface)
         }
-    }
-
-    @Test
-    fun matchaPaperIceTextExceedsWcagAaOnBackground() {
-        assertContrast(
-            "matcha_paper iceTint/background",
-            SlipPathPalettes.MatchaPaper.iceTint,
-            SlipPathPalettes.MatchaPaper.background
-        )
     }
 }

@@ -13,7 +13,6 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
@@ -130,15 +129,16 @@ fun SlipPathApp(
     }
 
     SlipPathTheme(palette = state.activePalette) {
+        val smoothPalette = com.example.ui.theme.LocalSlipPathPalette.current
         Scaffold(
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             snackbarHost = {
-                SnackbarHost(
-                    hostState = snackbarHostState,
-                    modifier = Modifier.navigationBarsPadding()
-                )
+                SnackbarHost(hostState = snackbarHostState)
             },
-            containerColor = state.activePalette.background
+            bottomBar = {
+                com.example.ads.BannerAdSlot(adManager = adManager)
+            },
+            containerColor = smoothPalette.background
         ) { innerPadding ->
             Box(
                 modifier = Modifier

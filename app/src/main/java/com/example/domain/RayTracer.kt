@@ -8,7 +8,8 @@ object RayTracer {
         val updatedTiles: List<Tile>,
         val meltedPositions: List<CellPos>,
         val unlockedPositions: List<CellPos>,
-        val rotatedPositions: List<CellPos>
+        val rotatedPositions: List<CellPos>,
+        val rotatedSteps: Map<CellPos, Int> = emptyMap()
     )
 
     fun buildPortalMap(portals: List<PortalPair>): Map<PortalEndpoint, Pair<Int, PortalEndpoint>> {
@@ -163,8 +164,25 @@ object RayTracer {
                 r = dest.cell.row
                 c = dest.cell.col
                 dir = dest.side.opposite()
-                segStartR = r.toFloat() - dir.dr * 0.55f
-                segStartC = c.toFloat() - dir.dc * 0.55f
+                val exitDeflector = deflectors[dest.cell]
+                if (exitDeflector != null) {
+                    segments.add(
+                        RaySegment(
+                            fromRow = r.toFloat() - dir.dr * 0.55f,
+                            fromCol = c.toFloat() - dir.dc * 0.55f,
+                            toRow = r.toFloat(),
+                            toCol = c.toFloat(),
+                            bouncedAtDeflector = dest.cell
+                        )
+                    )
+                    bouncedDeflectors.add(dest.cell)
+                    dir = exitDeflector.reflect(dir)
+                    segStartR = r.toFloat()
+                    segStartC = c.toFloat()
+                } else {
+                    segStartR = r.toFloat() - dir.dr * 0.55f
+                    segStartC = c.toFloat() - dir.dc * 0.55f
+                }
                 continue
             }
 
@@ -359,6 +377,7 @@ object RayTracer {
         val melted = ArrayList<CellPos>()
         val unlocked = ArrayList<CellPos>()
         val rotated = ArrayList<CellPos>()
+        val rotatedSteps = HashMap<CellPos, Int>()
 
         val updated = remainingTiles.map { tile ->
             val hits = clearedCounts[tile.pos] ?: 0
@@ -377,9 +396,11 @@ object RayTracer {
             }
             // Frozen tiles stay locked in orientation until thawed
             if (tile.rotateOnNeighborClear && !wasFrozen && hits > 0) {
-                repeat(hits % 4) { nextDir = nextDir.rotateCW() }
+                val cwSteps = hits % 4
+                repeat(cwSteps) { nextDir = nextDir.rotateCW() }
                 if (nextDir != tile.direction) {
                     rotated.add(tile.pos)
+                    rotatedSteps[tile.pos] = cwSteps
                 }
             }
 
@@ -394,7 +415,8 @@ object RayTracer {
             updatedTiles = updated,
             meltedPositions = melted,
             unlockedPositions = unlocked,
-            rotatedPositions = rotated
+            rotatedPositions = rotated,
+            rotatedSteps = rotatedSteps
         )
     }
 

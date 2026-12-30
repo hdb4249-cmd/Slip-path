@@ -1,5 +1,6 @@
 package com.example.ads
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -7,10 +8,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -26,6 +27,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.BuildConfig
 import com.example.ui.theme.LocalSlipPathPalette
 import com.google.android.gms.ads.AdListener
@@ -35,24 +37,29 @@ import com.google.android.gms.ads.AdView
 import com.google.android.gms.ads.LoadAdError
 
 /**
- * Policy-safe slim Banner strip container (320×50dp).
+ * Policy-safe persistent slim Banner strip container (320×50dp).
  * - Uses fixed AdSize.BANNER so the ad stays a compact 50dp strip on phones and tablets.
- * - Separates the strip cleanly with a 1dp hairline divider and zero extra vertical bloat.
- * - Keeps AdView mounted at 0dp height while unloaded so subsequent refreshes fire cleanly.
+ * - Reserves the 50dp strip while loading so content never shifts upward mid-tap when an ad arrives,
+ *   and collapses smoothly when offline/no-fill.
+ * - Keeps AdView mounted at 0dp height while collapsed so subsequent refreshes fire cleanly.
  */
 @Composable
 fun BannerAdSlot(
     adManager: AdManager,
     modifier: Modifier = Modifier
 ) {
-    val canRequestAds by adManager.canRequestAds.collectAsState()
-    if (!canRequestAds) return
+    val canRequestAds by adManager.canRequestAds.collectAsStateWithLifecycle()
+    if (!canRequestAds) {
+        Box(modifier = modifier.fillMaxWidth().navigationBarsPadding())
+        return
+    }
 
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val palette = LocalSlipPathPalette.current
 
     var adLoaded by remember { mutableStateOf(false) }
+    var loadFailed by remember { mutableStateOf(false) }
 
     var isDisposed by remember { mutableStateOf(false) }
 
@@ -62,11 +69,17 @@ fun BannerAdSlot(
             setAdSize(AdSize.BANNER)
             adListener = object : AdListener() {
                 override fun onAdLoaded() {
-                    if (!isDisposed) adLoaded = true
+                    if (!isDisposed) {
+                        adLoaded = true
+                        loadFailed = false
+                    }
                 }
 
                 override fun onAdFailedToLoad(error: LoadAdError) {
-                    if (!isDisposed) adLoaded = false
+                    if (!isDisposed) {
+                        adLoaded = false
+                        loadFailed = true
+                    }
                 }
             }
             loadAd(AdRequest.Builder().build())
@@ -91,6 +104,7 @@ fun BannerAdSlot(
         }
     }
 
+    val showSlot = adLoaded || !loadFailed
     val contentAlpha by animateFloatAsState(
         targetValue = if (adLoaded) 1f else 0f,
         animationSpec = tween(durationMillis = 220),
@@ -101,25 +115,27 @@ fun BannerAdSlot(
         modifier = modifier
             .fillMaxWidth()
             .then(
-                if (adLoaded) {
+                if (showSlot) {
                     Modifier.background(palette.surface)
                 } else {
                     Modifier
                 }
             )
+            .navigationBarsPadding()
+            .animateContentSize(animationSpec = tween(durationMillis = 220))
     ) {
-        if (adLoaded) {
+        if (showSlot) {
             HorizontalDivider(thickness = 1.dp, color = palette.outline)
         }
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .then(if (adLoaded) Modifier.height(50.dp) else Modifier)
+                .then(if (showSlot) Modifier.height(50.dp) else Modifier)
                 .layout { measurable, constraints ->
                     val placeable = measurable.measure(constraints.copy(minHeight = 0))
-                    val reportedHeight = if (adLoaded) placeable.height else 0
+                    val reportedHeight = if (showSlot) placeable.height else 0
                     layout(placeable.width, reportedHeight) {
-                        if (adLoaded) {
+                        if (showSlot) {
                             placeable.placeRelative(0, 0)
                         }
                     }

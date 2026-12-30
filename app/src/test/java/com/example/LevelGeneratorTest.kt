@@ -323,4 +323,45 @@ class LevelGeneratorTest {
             }
         }
     }
+
+    @Test
+    fun portalExitIntoDeflector_reflectsRayCleanly() {
+        // Exit LEFT from (0,0) -> warp to (2,0) entering rightward -> hit SLASH "/" mirror at (2,0) -> reflect UP
+        val portal = PortalPair(
+            pairId = 0,
+            a = PortalEndpoint(CellPos(0, 0), Direction.LEFT),
+            b = PortalEndpoint(CellPos(2, 0), Direction.LEFT)
+        )
+        val mirror = Deflector(CellPos(2, 0), DeflectorType.SLASH) // RIGHT -> UP
+        val tile = Tile(1, 0, 0, Direction.LEFT)
+        val blocker = Tile(2, 1, 0, Direction.RIGHT)
+        val blockedRes = RayTracer.traceRay(
+            size = 4,
+            start = tile.pos,
+            direction = tile.direction,
+            occupied = mapOf(tile.pos to tile, blocker.pos to blocker),
+            portalMap = RayTracer.buildPortalMap(listOf(portal)),
+            deflectors = mapOf(mirror.cell to mirror.type)
+        )
+        assertFalse("Ray exiting portal onto '/' mirror heading RIGHT must reflect UP into blocker", blockedRes.isClear)
+        assertEquals(blocker.pos, blockedRes.blockerPos)
+        assertEquals(listOf(CellPos(2, 0)), blockedRes.bouncedDeflectors)
+    }
+
+    @Test
+    fun directionClockwiseStepsAndRotatedSteps_matchTrueRotation() {
+        assertEquals(1, Direction.UP.clockwiseStepsTo(Direction.RIGHT))
+        assertEquals(2, Direction.UP.clockwiseStepsTo(Direction.DOWN))
+        assertEquals(3, Direction.UP.clockwiseStepsTo(Direction.LEFT))
+        assertEquals(2, Direction.RIGHT.clockwiseStepsTo(Direction.LEFT))
+        assertEquals(2, Direction.DOWN.clockwiseStepsTo(Direction.UP))
+
+        // Twin pair clearing 2 orthogonal neighbors of a spinner rotates it 180° CW (2 steps)
+        val spinner = Tile(1, 1, 1, Direction.UP, rotateOnNeighborClear = true)
+        val n1 = Tile(2, 0, 1, Direction.UP)
+        val n2 = Tile(3, 1, 2, Direction.RIGHT)
+        val res = RayTracer.applyMoveEffects(listOf(spinner), listOf(n1, n2))
+        assertEquals(Direction.DOWN, res.updatedTiles.single().direction)
+        assertEquals(2, res.rotatedSteps[CellPos(1, 1)])
+    }
 }

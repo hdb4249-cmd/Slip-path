@@ -155,4 +155,44 @@ class GamePreferencesRepositoryTest {
         val faster = repo.recordDailyCompletion(day.plusDays(3), elapsedSeconds = 38, shareCard = "c4", coinsEarned = 40)
         assertTrue(faster)
     }
+
+    @Test
+    fun recordDailyCompletion_tracksBestTimeByBoardSizeAndScoreAtomically() = runBlocking {
+        val (repo, _) = newTestRepo()
+        val day = LocalDate.of(2026, 12, 29)
+
+        val first7 = repo.recordDailyCompletion(
+            today = day, elapsedSeconds = 40, shareCard = "c7", coinsEarned = 50,
+            scoreKey = "DAILY_20261229", score = 1800, boardSize = 7
+        )
+        assertTrue(first7)
+
+        // Slower 8x8 day should still be a new personal best for 8x8!
+        val first8 = repo.recordDailyCompletion(
+            today = day.plusDays(1), elapsedSeconds = 62, shareCard = "c8", coinsEarned = 50,
+            scoreKey = "DAILY_20261230", score = 2200, boardSize = 8
+        )
+        assertTrue(first8)
+
+        val loaded = repo.progressFlow.first()
+        assertEquals(40, loaded.dailyBestTimesBySize[7])
+        assertEquals(62, loaded.dailyBestTimesBySize[8])
+        assertEquals(1800, loaded.bestScores["DAILY_20261229"])
+        assertEquals(2200, loaded.bestScores["DAILY_20261230"])
+    }
+
+    @Test
+    fun tryConsumeHintAndShield_doNotGoBelowZero() = runBlocking {
+        val (repo, _) = newTestRepo()
+        repo.update { it.copy(hints = 1, shields = 1) }
+
+        assertTrue(repo.tryConsumeHint())
+        assertFalse(repo.tryConsumeHint())
+        assertTrue(repo.tryConsumeShield())
+        assertFalse(repo.tryConsumeShield())
+
+        val loaded = repo.progressFlow.first()
+        assertEquals(0, loaded.hints)
+        assertEquals(0, loaded.shields)
+    }
 }

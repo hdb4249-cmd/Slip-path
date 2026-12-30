@@ -25,10 +25,12 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -97,7 +99,6 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.R
 import com.example.ads.AdManager
-import com.example.ads.BannerAdSlot
 import com.example.domain.GameMode
 import com.example.domain.RayTracer
 import com.example.domain.ScoringEngine
@@ -119,7 +120,7 @@ import kotlinx.coroutines.delay
 @Composable
 fun GameplayScreen(
     state: SlipPathUiState,
-    adManager: AdManager,
+    @Suppress("UNUSED_PARAMETER") adManager: AdManager,
     onGoHome: () -> Unit,
     onToggleSound: () -> Unit,
     onToggleMusic: () -> Unit,
@@ -149,7 +150,7 @@ fun GameplayScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .windowInsetsPadding(WindowInsets.safeDrawing),
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
         BoxWithConstraints(
@@ -254,15 +255,12 @@ fun GameplayScreen(
                             onRequestReset = onRequestReset,
                             modifier = Modifier
                                 .widthIn(max = 520.dp)
-                                .padding(horizontal = 16.dp, vertical = 4.dp)
+                                .padding(horizontal = 16.dp, vertical = 6.dp)
                         )
                     }
                 }
             }
         }
-
-        // Hairline-separated slim 50dp Banner strip
-        BannerAdSlot(adManager = adManager)
         }
     }
 
@@ -896,6 +894,12 @@ private fun BoardArea(
             recoilAnim = state.recoilAnim,
             trayRipple = state.trayRipple,
             popups = state.popups,
+            interactionEnabled = state.overlay == GameplayOverlay.NONE &&
+                !active.isLevelClearing &&
+                !state.isLoadingLevel &&
+                !state.showSettingsDialog &&
+                !state.showThemesSheet &&
+                !state.showLevelSelectSheet,
             onHoldPreviewStart = onHoldPreviewStart,
             onTileTapped = onTileTap,
             modifier = Modifier

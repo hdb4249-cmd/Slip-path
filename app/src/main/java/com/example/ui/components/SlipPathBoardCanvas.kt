@@ -110,7 +110,8 @@ fun SlipPathBoardCanvas(
     popups: List<FloatingTextPopup>,
     onHoldPreviewStart: () -> Unit,
     onTileTapped: (Tile) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    interactionEnabled: Boolean = true
 ) {
     val palette = LocalSlipPathPalette.current
     val animationsEnabled = rememberAnimationsEnabled()
@@ -118,6 +119,7 @@ fun SlipPathBoardCanvas(
     val currentTiles by rememberUpdatedState(tiles)
     val currentOnTileTapped by rememberUpdatedState(onTileTapped)
     val currentOnHoldPreviewStart by rememberUpdatedState(onHoldPreviewStart)
+    val currentInteractionEnabled by rememberUpdatedState(interactionEnabled)
 
     val deflectorMap = remember(deflectors) { deflectors.associate { it.cell to it.type } }
     val portalMap = remember(portals) { RayTracer.buildPortalMap(portals) }
@@ -128,9 +130,27 @@ fun SlipPathBoardCanvas(
     var holdPreview by remember(size, portals, deflectors, levelSpawnNanos) {
         mutableStateOf<HoldPreviewState?>(null)
     }
+    LaunchedEffect(interactionEnabled) {
+        if (!interactionEnabled) holdPreview = null
+    }
 
-    val dealInWindowNanos = remember(size, animationsEnabled) {
-        if (!animationsEnabled) 0L else ((size * 2) * 18L + 300L) * 1_000_000L
+    val dealInWindowMs = remember(size, animationsEnabled) {
+        if (!animationsEnabled) 0L else (size * 2) * 18L + 300L
+    }
+    var dealInActive by remember(levelSpawnNanos, animationsEnabled, dealInWindowMs) {
+        mutableStateOf(animationsEnabled && dealInWindowMs > 0L)
+    }
+    LaunchedEffect(levelSpawnNanos, animationsEnabled, dealInWindowMs) {
+        if (animationsEnabled && dealInWindowMs > 0L) {
+            val elapsedMs = ((System.nanoTime() - levelSpawnNanos) / 1_000_000L).coerceAtLeast(0L)
+            val remainMs = (dealInWindowMs - elapsedMs).coerceAtLeast(0L)
+            if (remainMs > 0L) {
+                kotlinx.coroutines.delay(remainMs + 40L)
+            }
+            dealInActive = false
+        } else {
+            dealInActive = false
+        }
     }
 
     val latestStartNanos = remember(
@@ -166,18 +186,6 @@ fun SlipPathBoardCanvas(
         maxTs
     }
 
-    var dealInDone by remember(levelSpawnNanos, dealInWindowNanos, animationsEnabled) {
-        mutableStateOf(!animationsEnabled || System.nanoTime() - levelSpawnNanos >= dealInWindowNanos)
-    }
-    LaunchedEffect(levelSpawnNanos, dealInWindowNanos, animationsEnabled) {
-        if (!dealInDone) {
-            val remainingMs = ((dealInWindowNanos - (System.nanoTime() - levelSpawnNanos)) / 1_000_000L)
-                .coerceAtLeast(0L) + 24L
-            kotlinx.coroutines.delay(remainingMs)
-            dealInDone = true
-        }
-    }
-
     val hasActiveAnims = flyingAnims.isNotEmpty() ||
         nudgeAnims.isNotEmpty() ||
         blockedRays.isNotEmpty() ||
@@ -191,7 +199,7 @@ fun SlipPathBoardCanvas(
         trayRipple != null ||
         popups.isNotEmpty() ||
         holdPreview != null ||
-        !dealInDone
+        dealInActive
 
     var frameNanos by remember { mutableLongStateOf(0L) }
     LaunchedEffect(hasActiveAnims, latestStartNanos) {
@@ -272,11 +280,20 @@ fun SlipPathBoardCanvas(
             3 to textMeasurer.measure("3", iceLayerStyle)
         )
     }
-    val distinctLinkGroups = remember(tiles) {
-        tiles.mapNotNull { it.linkGroupId }.distinct().sorted()
+    val twinGroups = remember(tiles) {
+        tiles.filter { it.linkGroupId != null }.groupBy { it.linkGroupId!! }
     }
-    val distinctKeyLockIds = remember(tiles) {
-        tiles.mapNotNull { it.lockId ?: it.keyId }.distinct().sorted()
+    val pairIndexByGroupId = remember(twinGroups) {
+        twinGroups.keys.sorted().withIndex().associate { (idx, gid) -> gid to idx }
+    }
+    val keyLockIndexById = remember(tiles) {
+        tiles.mapNotNull { it.lockId ?: it.keyId }.distinct().sorted().withIndex().associate { (idx, kid) -> kid to idx }
+    }
+    val activePortalIds = remember(holdPreview) {
+        val hp = holdPreview
+        if (hp != null && !hp.cancelled) {
+            hp.eval.values.flatMap { it.usedPortalIds }.toHashSet()
+        } else emptySet()
     }
 
     Canvas(
@@ -289,6 +306,7 @@ fun SlipPathBoardCanvas(
             .pointerInput(size, portalMap, maskCells, wallCells, deflectorMap) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
+                    if (!currentInteractionEnabled) return@awaitEachGesture
                     val tilesSnapshot = currentTiles
                     val minSide = minOf(this.size.width, this.size.height).toFloat()
                     val outerPad = minSide * 0.06f
@@ -507,10 +525,9 @@ fun SlipPathBoardCanvas(
 
         // 2. Linked twin tethers — 4 distinct colors & dash/dot patterns + travelling pulse dot on hold
         val activeHold = holdPreview
-        val twinGroups = tiles.filter { it.linkGroupId != null }.groupBy { it.linkGroupId }
         for ((gid, group) in twinGroups) {
-            if (group.size >= 2 && gid != null) {
-                val groupIdx = distinctLinkGroups.indexOf(gid).coerceAtLeast(0)
+            if (group.size >= 2) {
+                val groupIdx = pairIndexByGroupId[gid] ?: 0
                 val tetherColor = twinPairColor(groupIdx, palette)
                 val tetherEffect = tetherEffects[groupIdx % tetherEffects.size]
 
@@ -546,10 +563,6 @@ fun SlipPathBoardCanvas(
         }
 
         // 3. Multi-pair portal gates with unified pair colors, rune markers, and hover linking energy arcs
-        val activePortalIds = if (activeHold != null && !activeHold.cancelled) {
-            activeHold.eval.values.flatMap { it.usedPortalIds }.toHashSet()
-        } else emptySet()
-
         for (pair in portals) {
             val pColor = portalPairColor(pair.pairId, palette)
             val isActive = pair.pairId in activePortalIds
@@ -787,8 +800,8 @@ fun SlipPathBoardCanvas(
                 )
             }
 
-            val pairIndex = tile.linkGroupId?.let { gid -> distinctLinkGroups.indexOf(gid).coerceAtLeast(0) } ?: 0
-            val keyLockIndex = (tile.lockId ?: tile.keyId)?.let { kid -> distinctKeyLockIds.indexOf(kid).coerceAtLeast(0) } ?: 0
+            val pairIndex = tile.linkGroupId?.let { gid -> pairIndexByGroupId[gid] ?: 0 } ?: 0
+            val keyLockIndex = (tile.lockId ?: tile.keyId)?.let { kid -> keyLockIndexById[kid] ?: 0 } ?: 0
 
             drawArrowTile3D(
                 tile = tile,
@@ -849,8 +862,8 @@ fun SlipPathBoardCanvas(
             val scaleX = if (isHorizontal) 1f + 0.17f * stretchAmount else 1f - 0.12f * stretchAmount
             val scaleY = if (isHorizontal) 1f - 0.12f * stretchAmount else 1f + 0.17f * stretchAmount
 
-            val pairIndex = anim.tile.linkGroupId?.let { gid -> distinctLinkGroups.indexOf(gid).coerceAtLeast(0) } ?: 0
-            val keyLockIndex = (anim.tile.lockId ?: anim.tile.keyId)?.let { kid -> distinctKeyLockIds.indexOf(kid).coerceAtLeast(0) } ?: 0
+            val pairIndex = anim.tile.linkGroupId?.let { gid -> pairIndexByGroupId[gid] ?: 0 } ?: 0
+            val keyLockIndex = (anim.tile.lockId ?: anim.tile.keyId)?.let { kid -> keyLockIndexById[kid] ?: 0 } ?: 0
 
             withTransform({
                 scale(scaleX, scaleY, pivot = Offset(cx, cy))

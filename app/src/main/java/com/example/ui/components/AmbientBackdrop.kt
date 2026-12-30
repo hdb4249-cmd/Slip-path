@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
@@ -103,7 +102,7 @@ fun AmbientBackdrop(
     }
 
     val transition = rememberInfiniteTransition(label = "ambient_backdrop")
-    val driftPhase by transition.animateFloat(
+    val driftPhaseState = transition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
@@ -163,6 +162,7 @@ fun AmbientBackdrop(
             .background(palette.background)
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
+            val driftPhase = driftPhaseState.value
             val w = size.width
             val h = size.height
             val minDim = size.minDimension

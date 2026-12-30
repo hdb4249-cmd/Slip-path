@@ -22,10 +22,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -87,7 +89,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.ads.AdManager
-import com.example.ads.BannerAdSlot
 import com.example.audio.ThemeMusicSynth
 import com.example.domain.LevelGenerator
 import com.example.ui.components.AmbientBackdrop
@@ -105,7 +106,7 @@ import java.time.LocalDate
 @Composable
 fun HomeScreen(
     state: SlipPathUiState,
-    adManager: AdManager,
+    @Suppress("UNUSED_PARAMETER") adManager: AdManager,
     onPlayClassic: () -> Unit,
     onPlayDaily: () -> Unit,
     onPlayZen: () -> Unit,
@@ -155,7 +156,7 @@ fun HomeScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .windowInsetsPadding(WindowInsets.safeDrawing),
+                .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             // Top HUD bar
@@ -562,9 +563,6 @@ fun HomeScreen(
 
                 Spacer(Modifier.height(16.dp))
             }
-
-            // Safely separated slim 50dp Banner strip
-            BannerAdSlot(adManager = adManager)
         }
     }
 }
