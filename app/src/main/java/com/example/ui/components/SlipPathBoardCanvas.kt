@@ -130,8 +130,8 @@ fun SlipPathBoardCanvas(
     var holdPreview by remember(size, portals, deflectors, levelSpawnNanos) {
         mutableStateOf<HoldPreviewState?>(null)
     }
-    LaunchedEffect(interactionEnabled) {
-        if (!interactionEnabled) holdPreview = null
+    LaunchedEffect(interactionEnabled, tiles) {
+        if (!interactionEnabled || holdPreview != null) holdPreview = null
     }
 
     val dealInWindowMs = remember(size, animationsEnabled) {

@@ -195,4 +195,55 @@ class GamePreferencesRepositoryTest {
         assertEquals(0, loaded.hints)
         assertEquals(0, loaded.shields)
     }
+
+    @Test
+    fun recordDailyCompletion_preservesLegacyEmbeddedClassicSession() = runBlocking {
+        val (repo, dataStore) = newTestRepo()
+        val legacyClassic = SavedLevelSession(
+            mode = GameMode.CLASSIC,
+            levelNumber = 5,
+            displayNumber = 5,
+            size = 4,
+            mask = BoardMask.SQUARE,
+            activeMaskCells = listOf(CellPos(0, 0)),
+            portals = emptyList(),
+            initialTiles = listOf(Tile(1, 0, 0, Direction.UP)),
+            currentTiles = listOf(Tile(1, 0, 0, Direction.UP)),
+            heartsRemaining = 2,
+            shieldsRemaining = 0,
+            mistakes = 1,
+            elapsedSeconds = 25,
+            undosLeft = 2,
+            shufflesLeft = 1,
+            revivedThisLevel = false,
+            movesTaken = 3
+        )
+        val legacyProgress = com.example.domain.PlayerProgress(
+            schemaVersion = 1,
+            savedClassicSession = legacyClassic
+        )
+        val json = kotlinx.serialization.json.Json { encodeDefaults = true }
+        dataStore.edit { prefs ->
+            prefs[repo.progressKey] = json.encodeToString(
+                com.example.domain.PlayerProgress.serializer(),
+                legacyProgress
+            )
+        }
+
+        repo.recordDailyCompletion(
+            today = LocalDate.of(2026, 12, 30),
+            elapsedSeconds = 48,
+            shareCard = "daily",
+            coinsEarned = 50,
+            boardSize = 7
+        )
+
+        val prefs = dataStore.data.first()
+        assertNotNull("Legacy classic session should be migrated to split key", prefs[repo.classicSessionKey])
+        val loaded = repo.progressFlow.first()
+        val session = loaded.savedClassicSession
+        assertNotNull(session)
+        assertEquals(5, session!!.levelNumber)
+        assertEquals(25, session.elapsedSeconds)
+    }
 }

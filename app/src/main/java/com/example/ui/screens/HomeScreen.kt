@@ -57,6 +57,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -246,10 +247,10 @@ fun HomeScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         val levelsChipInteraction = remember { MutableInteractionSource() }
-                        Surface(
+                        Box(
                             modifier = Modifier
+                                .minimumInteractiveComponentSize()
                                 .tactilePressScale(interactionSource = levelsChipInteraction, pressedScale = 0.94f)
-                                .defaultMinSize(minHeight = 32.dp)
                                 .clip(RoundedCornerShape(50))
                                 .clickable(
                                     interactionSource = levelsChipInteraction,
@@ -258,70 +259,81 @@ fun HomeScreen(
                                     onClick = onOpenLevels
                                 )
                                 .testTag("home_levels_chip"),
-                            color = palette.card.copy(alpha = 0.85f),
-                            shape = RoundedCornerShape(50),
-                            border = BorderStroke(1.dp, palette.outline)
+                            contentAlignment = Alignment.Center
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            Surface(
+                                modifier = Modifier.defaultMinSize(minHeight = 32.dp),
+                                color = palette.card.copy(alpha = 0.85f),
+                                shape = RoundedCornerShape(50),
+                                border = BorderStroke(1.dp, palette.outline)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Star,
-                                    contentDescription = null,
-                                    tint = palette.warning,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Text(
-                                    text = stringResource(R.string.home_stars_count, state.progress.totalStars),
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontFeatureSettings = TabularNumerals
-                                    ),
-                                    color = palette.onBackground
-                                )
-                                Icon(
-                                    imageVector = Icons.Rounded.GridView,
-                                    contentDescription = stringResource(R.string.home_levels_button),
-                                    tint = palette.onMuted,
-                                    modifier = Modifier.size(13.dp)
-                                )
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Star,
+                                        contentDescription = null,
+                                        tint = palette.warning,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.home_stars_count, state.progress.totalStars),
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontFeatureSettings = TabularNumerals
+                                        ),
+                                        color = palette.onBackground
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Rounded.GridView,
+                                        contentDescription = stringResource(R.string.home_levels_button),
+                                        tint = palette.onMuted,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                }
                             }
                         }
 
                         // Active soundtrack pill — opens Themes drawer to preview moods
                         val soundtrackInteraction = remember { MutableInteractionSource() }
-                        Surface(
+                        Box(
                             modifier = Modifier
+                                .minimumInteractiveComponentSize()
                                 .tactilePressScale(interactionSource = soundtrackInteraction, pressedScale = 0.94f)
-                                .defaultMinSize(minHeight = 32.dp)
                                 .clip(RoundedCornerShape(50))
                                 .clickable(
                                     interactionSource = soundtrackInteraction,
                                     indication = ripple(bounded = true),
                                     role = Role.Button,
                                     onClick = onOpenThemes
-                                ),
-                            color = palette.card.copy(alpha = 0.85f),
-                            shape = RoundedCornerShape(50),
-                            border = BorderStroke(1.dp, palette.outline)
+                                )
+                                .testTag("home_soundtrack_chip"),
+                            contentAlignment = Alignment.Center
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            Surface(
+                                modifier = Modifier.defaultMinSize(minHeight = 32.dp),
+                                color = palette.card.copy(alpha = 0.85f),
+                                shape = RoundedCornerShape(50),
+                                border = BorderStroke(1.dp, palette.outline)
                             ) {
-                                Icon(
-                                    imageVector = if (state.progress.musicEnabled) Icons.Rounded.MusicNote else Icons.Rounded.MusicOff,
-                                    contentDescription = stringResource(R.string.toggle_music_cd),
-                                    tint = if (state.progress.musicEnabled) palette.primary else palette.onMuted,
-                                    modifier = Modifier.size(13.dp)
-                                )
-                                Text(
-                                    text = trackSpec.title,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = palette.onBackground
-                                )
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (state.progress.musicEnabled) Icons.Rounded.MusicNote else Icons.Rounded.MusicOff,
+                                        contentDescription = stringResource(R.string.home_themes),
+                                        tint = if (state.progress.musicEnabled) palette.primary else palette.onMuted,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Text(
+                                        text = trackSpec.title,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.onBackground
+                                    )
+                                }
                             }
                         }
                     }

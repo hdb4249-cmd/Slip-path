@@ -154,6 +154,8 @@ class SlipPathViewModel(
     private var comboExpiryJob: Job? = null
     private var persistJob: Job? = null
     private var hintJob: Job? = null
+    private var shuffleJob: Job? = null
+    private var skipJob: Job? = null
     private var deadlockCheckJob: Job? = null
     @Volatile private var isEquippingShield: Boolean = false
     @Volatile private var isAppInForeground: Boolean = true
@@ -259,6 +261,10 @@ class SlipPathViewModel(
         comboExpiryJob = null
         hintJob?.cancel()
         hintJob = null
+        shuffleJob?.cancel()
+        shuffleJob = null
+        skipJob?.cancel()
+        skipJob = null
         deadlockCheckJob?.cancel()
         deadlockCheckJob = null
         persistActiveSession(immediate = true)
@@ -296,6 +302,8 @@ class SlipPathViewModel(
         comboExpiryJob = null
         hintJob?.cancel()
         hintJob = null
+        shuffleJob?.cancel()
+        shuffleJob = null
         deadlockCheckJob?.cancel()
         deadlockCheckJob = null
         val levelData = LevelData(
@@ -384,6 +392,8 @@ class SlipPathViewModel(
         persistJob = null
         hintJob?.cancel()
         hintJob = null
+        shuffleJob?.cancel()
+        shuffleJob = null
         deadlockCheckJob?.cancel()
         deadlockCheckJob = null
         stopTimer()
@@ -1254,12 +1264,15 @@ class SlipPathViewModel(
     }
 
     fun claimDoubleCoinsBonus() {
-        val active = _uiState.value.activeLevel ?: return
-        if (active.doubleCoinsClaimed || active.lastCoinsEarned <= 0) return
-        val bonus = active.lastCoinsEarned
-        _uiState.update {
-            it.copy(activeLevel = active.copy(doubleCoinsClaimed = true, lastCoinsEarned = bonus * 2))
+        var bonus = 0
+        _uiState.update { current ->
+            bonus = 0
+            val live = current.activeLevel ?: return@update current
+            if (live.doubleCoinsClaimed || live.lastCoinsEarned <= 0) return@update current
+            bonus = live.lastCoinsEarned
+            current.copy(activeLevel = live.copy(doubleCoinsClaimed = true, lastCoinsEarned = bonus * 2))
         }
+        if (bonus <= 0) return
         viewModelScope.launch {
             repository.update { it.copy(coins = it.coins + bonus) }
         }
@@ -1309,7 +1322,20 @@ class SlipPathViewModel(
                 _uiState.update { it.copy(overlay = GameplayOverlay.REWARDED_PROMPT_HINT) }
                 return@launch
             }
-            val freshLive = _uiState.value.activeLevel ?: return@launch
+            val freshState = _uiState.value
+            val freshLive = freshState.activeLevel
+            if (freshLive == null ||
+                freshState.overlay != GameplayOverlay.NONE ||
+                freshLive.isLevelClearing ||
+                freshLive.data.mode != expectedMode ||
+                freshLive.data.levelNumber != expectedLevel ||
+                freshLive.movesTaken != expectedMoves ||
+                freshLive.tiles.none { it.id == hintId }
+            ) {
+                // Refund consumed hint if the board changed during persistence.
+                repository.update { it.copy(hints = it.hints + 1) }
+                return@launch
+            }
             applyHintHighlight(freshLive, hintId)
         }
     }
@@ -1391,16 +1417,20 @@ class SlipPathViewModel(
         comboExpiryJob = null
         deadlockCheckJob?.cancel()
         deadlockCheckJob = null
-        soundEngine.playTap(view)
-        val snap = active.undoStack.last()
-        _uiState.update {
-            it.copy(
-                activeLevel = active.copy(
+        var didUndo = false
+        _uiState.update { current ->
+            didUndo = false
+            val live = current.activeLevel ?: return@update current
+            if (live.isLevelClearing || live.undosLeft <= 0 || live.undoStack.isEmpty()) return@update current
+            val snap = live.undoStack.last()
+            didUndo = true
+            current.copy(
+                activeLevel = live.copy(
                     tiles = snap.tiles,
                     movesTaken = snap.movesTaken,
                     score = snap.score,
-                    undoStack = active.undoStack.dropLast(1),
-                    undosLeft = active.undosLeft - 1,
+                    undoStack = live.undoStack.dropLast(1),
+                    undosLeft = live.undosLeft - 1,
                     hintTileIds = emptySet(),
                     combo = 0,
                     lastClearTimeMs = 0L
@@ -1408,19 +1438,22 @@ class SlipPathViewModel(
                 hintRays = emptyList()
             )
         }
-        persistActiveSession()
+        if (didUndo) {
+            soundEngine.playTap(view)
+            persistActiveSession()
+        }
     }
 
     fun useShuffle(view: View? = null) {
         val active = _uiState.value.activeLevel ?: return
-        if (active.isLevelClearing || active.shufflesLeft <= 0) return
+        if (active.isLevelClearing || active.shufflesLeft <= 0 || shuffleJob?.isActive == true) return
         soundEngine.playTap(view)
 
         val expectedMode = active.data.mode
         val expectedLevel = active.data.levelNumber
         val expectedMoves = active.movesTaken
 
-        viewModelScope.launch {
+        shuffleJob = viewModelScope.launch {
             val reshuffled = withContext(Dispatchers.Default) {
                 LevelGenerator.reshuffleRemaining(
                     size = active.data.size,
@@ -1519,38 +1552,48 @@ class SlipPathViewModel(
     }
 
     fun grantShieldOrHeartFromAd() {
-        val active = _uiState.value.activeLevel ?: return
-        val restoredHearts = if (active.heartsRemaining < 3) active.heartsRemaining + 1 else active.heartsRemaining
-        _uiState.update {
-            it.copy(
+        var granted = false
+        _uiState.update { current ->
+            granted = false
+            val live = current.activeLevel ?: return@update current
+            val restoredHearts = if (live.heartsRemaining < 3) live.heartsRemaining + 1 else live.heartsRemaining
+            granted = true
+            current.copy(
                 overlay = GameplayOverlay.NONE,
-                activeLevel = active.copy(
+                activeLevel = live.copy(
                     heartsRemaining = restoredHearts,
-                    shieldsRemaining = active.shieldsRemaining + 1
+                    shieldsRemaining = live.shieldsRemaining + 1
                 )
             )
         }
+        if (!granted) return
         _events.tryEmit(SlipPathEvent.ShowMessage(R.string.msg_shield_granted))
         persistActiveSession()
     }
 
     fun reviveWithAd() {
-        val active = _uiState.value.activeLevel ?: return
-        _uiState.update {
-            it.copy(
+        var revived = false
+        _uiState.update { current ->
+            revived = false
+            val live = current.activeLevel ?: return@update current
+            revived = true
+            current.copy(
                 overlay = GameplayOverlay.NONE,
-                activeLevel = active.copy(heartsRemaining = 2, revivedThisLevel = true)
+                activeLevel = live.copy(heartsRemaining = 2, revivedThisLevel = true)
             )
         }
+        if (!revived) return
         startTimer()
         persistActiveSession()
     }
 
     fun skipLevelWithAd() {
+        if (skipJob?.isActive == true) return
         val active = _uiState.value.activeLevel ?: return
+        if (active.data.mode != GameMode.CLASSIC || active.isReplay) return
         val failKey = "${active.data.mode}_${active.data.levelNumber}"
         val nextLvl = active.data.levelNumber + 1
-        viewModelScope.launch {
+        skipJob = viewModelScope.launch {
             // Await session clearing before starting the next level so clearSession never wipes the new session.
             repository.clearSession(GameMode.CLASSIC)
             repository.update { p ->
@@ -1560,7 +1603,9 @@ class SlipPathViewModel(
                     consecutiveFailures = p.consecutiveFailures - failKey
                 )
             }
-            generateAndStart(GameMode.CLASSIC, nextLvl, nextLvl, isReplay = false)
+            if (_uiState.value.route == ScreenRoute.GAMEPLAY) {
+                generateAndStart(GameMode.CLASSIC, nextLvl, nextLvl, isReplay = false)
+            }
         }
     }
 
@@ -1584,6 +1629,8 @@ class SlipPathViewModel(
         comboExpiryJob = null
         hintJob?.cancel()
         hintJob = null
+        shuffleJob?.cancel()
+        shuffleJob = null
         deadlockCheckJob?.cancel()
         deadlockCheckJob = null
         _uiState.update {
@@ -1747,6 +1794,8 @@ class SlipPathViewModel(
         comboExpiryJob?.cancel()
         persistJob?.cancel()
         hintJob?.cancel()
+        shuffleJob?.cancel()
+        skipJob?.cancel()
         deadlockCheckJob?.cancel()
         stopTimer()
         // Active session persistence is already triggered in onAppBackgrounded() (ON_STOP) while viewModelScope is live.

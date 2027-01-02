@@ -202,7 +202,7 @@ fun HudIconBadgeButton(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = if (badgeCount > 0) badgeCount.toString() else "AD",
+                    text = badgeCount.toString(),
                     style = MaterialTheme.typography.labelSmall.copy(
                         fontFeatureSettings = TabularNumerals
                     ),
